@@ -8,6 +8,11 @@ import pymorgan as pm
 from pymorgan import helpers as hlp
 
 from ..results.lda_result import LDAResult
+from ..settings import get_settings
+
+
+def _clean_unit_token(val: object) -> str:
+    return str(val or "").strip("\ufeff\u200b\u200c\u200d \t\r\n")
 
 
 def _get_label_style() -> str:
@@ -38,8 +43,8 @@ def _get_probe_xlabel(result: LDAResult) -> str:
     if not units and isinstance(getattr(result, "settings", None), dict):
         units = result.settings.get("units", {})
     if isinstance(units, dict) and units:
-        lbl = units.get("unitsL_lbl") or units.get("probe_name") or "Probe"
-        unit = units.get("unitsL_ltx") or units.get("probe_unit") or ""
+        lbl = _clean_unit_token(units.get("unitsL_lbl") or units.get("probe_name") or "Probe")
+        unit = _clean_unit_token(units.get("unitsL_ltx") or units.get("probe_unit") or "")
         return _axis_label_text(lbl, unit)
     return "Probe"
 
@@ -50,7 +55,7 @@ def _get_time_ylabel(result: LDAResult) -> str:
     if not units and isinstance(getattr(result, "settings", None), dict):
         units = result.settings.get("units", {})
     if isinstance(units, dict) and units:
-        unit = units.get("unitsT_ltx") or units.get("time_unit") or ""
+        unit = _clean_unit_token(units.get("unitsT_ltx") or units.get("time_unit") or "")
         return _axis_label_text(r"Lifetime $\tau$", unit)
     return r"Lifetime $\tau$"
 
@@ -61,8 +66,8 @@ def _get_z_cbar_label(result: LDAResult, two_lines: bool = True) -> str:
     if not units and isinstance(getattr(result, "settings", None), dict):
         units = result.settings.get("units", {})
 
-    units_z_lbl = units.get("unitsZ_lbl") or units.get("signal_name") or ""
-    units_z_ltx = units.get("unitsZ_ltx") or units.get("signal_unit") or units.get("z_unit") or ""
+    units_z_lbl = _clean_unit_token(units.get("unitsZ_lbl") or units.get("signal_name") or "")
+    units_z_ltx = _clean_unit_token(units.get("unitsZ_ltx") or units.get("signal_unit") or units.get("z_unit") or "")
 
     style = _get_label_style()
     if units_z_lbl or units_z_ltx:
@@ -85,13 +90,25 @@ def plot_lda_map(
     discrete_tau_color: str = "#27ae60",
     title: str = "Lifetime Density Map",
     show_integrated: bool = True,
-    metric: str = "abs",
+    metric: str = "dynamical_content",
     annotate_centroids: bool = True,
     asinh: bool = False,
     Asinh: bool | None = None,
     asinh_pct: float | None = None,
+    n_contours: int | None = None,
+    white_levels: int | None = None,
+    show_lines: bool | None = None,
+    line_skip: int | None = None,
+    line_color: str | None = None,
+    line_width: float | None = None,
+    invert_sign: bool = False,
+    crop_to_delays: bool = False,
 ):
-    """Plot 2D heatmap of lifetime amplitudes S(tau, probe) and integrated dynamics.
+    """Plot 2D contour map of lifetime amplitudes S(tau, probe) and integrated dynamics.
+
+    Uses PyMORGAN's zero-centred contour styling (default ``"DkRd/Wh/DkBu"`` with 2
+    white central zero bands and black contour lines every 2 levels, configurable via
+    :mod:`pyrate_ta.settings`).
 
     Parameters
     ----------
@@ -103,22 +120,41 @@ def plot_lda_map(
     ax_int : matplotlib.axes.Axes, optional
         Dedicated axis for the integrated dynamics panel when ``ax`` is the map axis.
     cmap : str, optional
-        Colourmap (defaults to PyMORGAN's active 2D colormap setting).
+        Colourmap specification (defaults to ``Settings.lda_cmap``, ``"DkRd/Wh/DkBu"``).
     discrete_taus : sequence of float, optional
         Discrete fit lifetimes to overlay as horizontal dashed lines.
     title : str
         Plot title.
     show_integrated : bool, default True
-        Include the synced vertical panel of integrated absolute dynamics or dynamical content.
-    metric : {"abs", "dynamical_content", "sqrt_sq"}
-        - ``"abs"``: absolute integral :math:`A(\\tau) = \\int |S(\\lambda, \\tau)| d\\lambda`.
-        - ``"dynamical_content"`` / ``"sqrt_sq"``: dynamical content :math:`D(\\tau) = \\sqrt{\\int S(\\lambda, \\tau)^2 d\\lambda}`.
+        Include the synced vertical panel of RMS dynamical content or absolute sum.
+    metric : {"dynamical_content", "rms", "abs"}
+        - ``"dynamical_content"`` / ``"rms"``: RMS dynamical content
+          :math:`D_{\\mathrm{RMS}}(\\tau) = \\sqrt{\\frac{1}{N_p}\\sum_j S_j(\\tau)^2}`.
+        - ``"abs"``: absolute sum :math:`A(\\tau) = \\sum_j |S_j(\\tau)|`.
     annotate_centroids : bool, default True
         Annotate detected lifetime peak centroids with their lifetime text.
     asinh, Asinh : bool, default False
         Apply arcsinh color scaling (compressing large amplitudes while keeping linear zero).
     asinh_pct : float, optional
         Linear threshold for arcsinh color scaling as percentage of vmax (defaults to settings.asinh_pct).
+    n_contours : int, optional
+        Number of symmetric contour bands (defaults to ``Settings.lda_n_contours``).
+    white_levels : int, optional
+        Number of central zero-crossing bands rendered white (defaults to ``Settings.lda_white_levels``).
+    show_lines : bool, optional
+        Overlay contour lines on top of the filled map (defaults to ``Settings.lda_contour_lines``).
+    line_skip : int, optional
+        Draw a contour line every ``line_skip`` levels outward from zero
+        (defaults to ``Settings.lda_contour_skip``).
+    line_color : str, optional
+        Colour for overlaid contour lines (defaults to ``Settings.lda_contour_color``).
+    line_width : float, optional
+        Line width in points for overlaid contour lines (defaults to ``Settings.lda_contour_linewidth``).
+    invert_sign : bool, default False
+        Plot ``-S(tau, probe)`` instead of ``+S(tau, probe)``.
+    crop_to_delays : bool, default False
+        Crop the plotted lifetime axis to ``[min(t > 0), max(t)]`` and scale the colour
+        map to amplitudes within that window.
 
     Returns
     -------
@@ -129,27 +165,50 @@ def plot_lda_map(
     if Asinh is not None:
         asinh = Asinh
 
+    pr_s = get_settings()
     if cmap is None:
-        try:
-            cmap = str(getattr(pm.get_settings(), "cmap2D", "RdBu_r"))
-        except Exception:
-            cmap = "RdBu_r"
+        cmap = str(getattr(pr_s, "lda_cmap", "DkRd/Wh/DkBu") or "DkRd/Wh/DkBu")
+    if n_contours is None:
+        n_contours = int(getattr(pr_s, "lda_n_contours", 40))
+    if white_levels is None:
+        white_levels = int(getattr(pr_s, "lda_white_levels", 2))
+    if show_lines is None:
+        show_lines = bool(getattr(pr_s, "lda_contour_lines", True))
+    if line_skip is None:
+        line_skip = int(getattr(pr_s, "lda_contour_skip", 2))
+    if line_color is None:
+        line_color = str(getattr(pr_s, "lda_contour_color", "k") or "k")
+    if line_width is None:
+        line_width = float(getattr(pr_s, "lda_contour_linewidth", 0.5))
 
-    tau_grid = result.tau_grid
-    probe = result.probe if result.probe is not None else np.arange(result.S_map.shape[0])
-    S_map = result.S_map  # (Np, M)
+    tau_grid = np.asarray(result.tau_grid, dtype=float)
+    probe = np.asarray(
+        result.probe if result.probe is not None else np.arange(result.S_map.shape[0]),
+        dtype=float,
+    )
+    S_raw = np.asarray(result.S_map, dtype=float)  # (Np, M)
+    S_map = -S_raw if invert_sign else S_raw
+
+    tau_lim = None
+    vis_mask = np.ones(len(tau_grid), dtype=bool)
+    if crop_to_delays and getattr(result, "t", None) is not None:
+        t_arr = np.asarray(result.t, dtype=float)
+        t_pos = t_arr[t_arr > 0]
+        if t_pos.size >= 2:
+            tau_lim = (float(t_pos.min()), float(t_pos.max()))
+            cand = (tau_grid >= tau_lim[0] * (1.0 - 1e-9)) & (tau_grid <= tau_lim[1] * (1.0 + 1e-9))
+            if np.any(cand):
+                vis_mask = cand
 
     is_dyn_content = str(metric).lower() in ("dynamical_content", "sqrt_sq", "rms", "d")
     if is_dyn_content:
-        # Dynamical content D(tau) = sqrt(int S(lambda, tau)^2 dlambda)
-        integrated_dynamics = np.sqrt(np.sum(S_map**2, axis=0))
-        panel_title = r"Dynamical content, $D(\tau)$"
-        panel_xlabel = r"Dynamical content, $D(\tau)$"
+        integrated_dynamics = result.integrated_dynamics("dynamical_content")
+        panel_title = r"Dynamical content, $D_{\mathrm{RMS}}(\tau)$"
+        panel_xlabel = r"Dynamical content, $D_{\mathrm{RMS}}(\tau)$"
     else:
-        # Absolute integral A(tau) = int |S(lambda, tau)| dlambda
-        integrated_dynamics = np.sum(np.abs(S_map), axis=0)
+        integrated_dynamics = result.integrated_dynamics("abs")
         panel_title = "Integrated Dynamics"
-        panel_xlabel = r"Integrated $\int |S| \, d\lambda$"
+        panel_xlabel = r"Integrated $\sum |S|$"
 
     if isinstance(ax, (tuple, list)):
         ax_map, ax_int = ax[0], ax[1]
@@ -166,14 +225,20 @@ def plot_lda_map(
         fig, ax_map = plt.subplots(figsize=(7, 5))
         ax_int = None
 
-    # 2D Meshgrid for pcolormesh
-    P, T = np.meshgrid(probe, tau_grid)
-
-    vmax = float(np.nanmax(np.abs(S_map)))
+    vmax_arr = np.abs(S_map[:, vis_mask]) if np.any(vis_mask) else np.abs(S_map)
+    vmax = float(np.nanmax(vmax_arr)) if vmax_arr.size else 1.0
     if vmax == 0 or np.isnan(vmax):
         vmax = 1.0
 
     import matplotlib.colors as mcolors
+
+    n_bands = max(4, int(n_contours))
+    if n_bands % 2 != 0:
+        n_bands += 1
+    n_white = max(0, min(int(white_levels), n_bands - 2))
+    cm_obj, _ = hlp.CalcCMAP(cmap, n_bands, Nwhite=max(1, n_white) if n_white > 0 else 0)
+    if n_white > 0:
+        cm_obj = hlp.zero_center_cmap(cm_obj, n_bands, n_white)
 
     if asinh:
         if asinh_pct is None:
@@ -183,10 +248,32 @@ def plot_lda_map(
                 asinh_pct = 5.0
         s_val = max(1e-9, (float(asinh_pct) / 100.0) * vmax)
         norm = mcolors.AsinhNorm(linear_width=s_val, vmin=-vmax, vmax=vmax)
+        u_max = np.arcsinh(vmax / s_val)
+        levels_fill = s_val * np.sinh(np.linspace(-u_max, u_max, n_bands + 1))
     else:
         norm = mcolors.Normalize(vmin=-vmax, vmax=vmax)
+        levels_fill = np.linspace(-vmax, vmax, n_bands + 1)
 
-    mesh = ax_map.pcolormesh(P, T, S_map.T, cmap=cmap, norm=norm, shading="auto")
+    P, T = np.meshgrid(probe, tau_grid)
+    Z_plot = np.clip(S_map.T, -vmax, vmax)
+
+    cf = ax_map.contourf(P, T, Z_plot, levels=levels_fill, cmap=cm_obj, norm=norm, extend="neither")
+    if show_lines and float(line_width) > 0:
+        skip = max(1, int(line_skip))
+        pos_lvls = levels_fill[levels_fill > 0]
+        start_idx = max(0, (n_white // 2) - 1) if n_white > 0 else 0
+        pos_lines = pos_lvls[start_idx::skip]
+        if pos_lines.size > 0:
+            levels_line = np.unique(np.concatenate([-pos_lines[::-1], pos_lines]))
+            ax_map.contour(
+                P,
+                T,
+                Z_plot,
+                levels=levels_line,
+                colors=line_color,
+                linewidths=float(line_width),
+                norm=norm,
+            )
     ax_map.set_yscale("log")
 
     # Inherit parent contour plot probe X label and units
@@ -197,8 +284,10 @@ def plot_lda_map(
     ax_map.set_title(title)
 
     # Units-aware colorbar label in vertical label mode (top title cbarLbl='top')
-    cbar = plt.colorbar(mesh, ax=ax_map, pad=0.02)
+    cbar = plt.colorbar(cf, ax=ax_map, pad=0.02)
     cbar_label = _get_z_cbar_label(result, two_lines=True)
+    if invert_sign:
+        cbar_label = f"-{cbar_label}"
     cbar.ax.set_title(cbar_label, fontsize=10, pad=6, loc="left")
 
     # Integrated dynamical content vertical panel (synced Y-axis, no grid, zero line)
@@ -209,18 +298,25 @@ def plot_lda_map(
         ax_int.plot(integrated_dynamics, tau_grid, "-", color="#1b4f72", linewidth=1.5)
         ax_int.fill_betweenx(tau_grid, 0, integrated_dynamics, color="#aed6f1", alpha=0.35)
 
-        # Bootstrap confidence error bands
-        if getattr(result, "bootstrap_std", None) is not None and not is_dyn_content:
-            b_err = np.asarray(result.bootstrap_std, dtype=float)
-            if len(b_err) == len(tau_grid):
-                ax_int.fill_betweenx(
-                    tau_grid,
-                    np.maximum(0.0, integrated_dynamics - b_err),
-                    integrated_dynamics + b_err,
-                    color="#e74c3c",
-                    alpha=0.3,
-                    label=r"$\pm 1\sigma$ Bootstrap",
-                )
+        # Confidence error bands (bootstrap preferred when run, else MaxEnt posterior)
+        err_band = None
+        err_label = None
+        if not is_dyn_content:
+            if getattr(result, "bootstrap_std", None) is not None:
+                err_band = np.asarray(result.bootstrap_std, dtype=float)
+                err_label = r"$\pm 1\sigma$ Bootstrap"
+            elif getattr(result, "posterior_std", None) is not None:
+                err_band = np.asarray(result.posterior_std, dtype=float)
+                err_label = r"$\pm 1\sigma$ posterior"
+        if err_band is not None and len(err_band) == len(tau_grid):
+            ax_int.fill_betweenx(
+                tau_grid,
+                np.maximum(0.0, integrated_dynamics - err_band),
+                integrated_dynamics + err_band,
+                color="#e74c3c",
+                alpha=0.3,
+                label=err_label,
+            )
 
         # Peak centroids: plot markers and annotate lifetime values only if enabled
         if annotate_centroids:
@@ -231,10 +327,14 @@ def plot_lda_map(
             if peaks:
                 time_unit = ""
                 if isinstance(getattr(result, "units", None), dict):
-                    time_unit = result.units.get("unitsT_ltx") or result.units.get("time_unit") or ""
+                    time_unit = _clean_unit_token(
+                        result.units.get("unitsT_ltx") or result.units.get("time_unit") or ""
+                    )
 
                 for pk in peaks:
                     pk_tau = float(pk["tau"])
+                    if tau_lim is not None and not (tau_lim[0] <= pk_tau <= tau_lim[1]):
+                        continue
                     idx_pk = int(pk.get("index", np.argmin(np.abs(tau_grid - pk_tau))))
                     pk_amp = float(integrated_dynamics[idx_pk]) if idx_pk < len(integrated_dynamics) else float(pk.get("amplitude", 0.0))
 
@@ -266,7 +366,13 @@ def plot_lda_map(
         ax_int.set_xlabel(panel_xlabel, fontsize=8.5)
         ax_int.set_title(panel_title, fontsize=9.0)
         ax_int.tick_params(axis="both", labelsize=8)
-        if getattr(result, "bootstrap_std", None) is not None and not is_dyn_content:
+        if tau_lim is not None and np.any(vis_mask):
+            vis_top = float(np.nanmax(integrated_dynamics[vis_mask]))
+            if err_band is not None and len(err_band) == len(tau_grid):
+                vis_top = float(np.nanmax(integrated_dynamics[vis_mask] + err_band[vis_mask]))
+            if vis_top > 0 and np.isfinite(vis_top):
+                ax_int.set_xlim(0.0, 1.15 * vis_top)
+        if err_band is not None and len(err_band) == len(tau_grid):
             ax_int.legend(loc="best", fontsize=7.5)
 
     # Overlay discrete lifetimes across both panels
@@ -277,9 +383,58 @@ def plot_lda_map(
                 if ax_int is not None:
                     ax_int.axhline(tau, color=discrete_tau_color, linestyle="--", alpha=0.85, linewidth=1.2, zorder=4)
 
+    if tau_lim is not None:
+        ax_map.set_ylim(tau_lim)
+        if ax_int is not None:
+            ax_int.set_ylim(tau_lim)
+
     if ax_int is not None:
         return ax_map, ax_int
     return ax_map
+
+
+def plot_lda_offset(
+    result: LDAResult,
+    ax: plt.Axes | None = None,
+    *,
+    invert_sign: bool = False,
+    title: str = r"Constant Offset Spectrum $a_0$",
+):
+    """Plot the fitted infinite-lifetime constant offset spectrum ``a0(probe)``.
+
+    Parameters
+    ----------
+    result : LDAResult
+        LDA result obtained with ``constant_offset=True``.
+    ax : matplotlib.axes.Axes, optional
+        Existing axis to draw into; creates a new figure when omitted.
+    invert_sign : bool, default False
+        Plot ``-a0(probe)`` instead of ``+a0(probe)``.
+    title : str
+        Axes title.
+    """
+    offset = getattr(result, "offset_spectrum", None)
+    if offset is None:
+        raise ValueError("LDAResult does not carry a constant offset spectrum (constant_offset=False)")
+
+    pm.apply_style()
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7.0, 4.2))
+
+    y = np.asarray(offset, dtype=float)
+    if invert_sign:
+        y = -y
+    probe = np.asarray(result.probe if result.probe is not None else np.arange(len(y)), dtype=float)
+
+    ax.axhline(0.0, color="0.75", linewidth=0.75)
+    ax.plot(probe, y, "-", color="#1b4f72", linewidth=1.5)
+    ax.set_xlabel(_get_probe_xlabel(result))
+    ylabel = _get_z_cbar_label(result, two_lines=False)
+    if invert_sign:
+        ylabel = f"-{ylabel}"
+    ax.set_ylabel(ylabel)
+    ax.set_title(title)
+    return ax
 
 
 def plot_l_curve(
@@ -318,21 +473,72 @@ def plot_l_curve(
     if np.min(log_norm) <= 0 <= np.max(log_norm):
         ax.axhline(0, color="0.75", linewidth=0.75)
 
-    ax.plot(log_res, log_norm, "o-", color="#1b4f72", markersize=4, linewidth=1.2, label=r"$\alpha$ scan")
+    maxent = getattr(result, "regulariser", "tikhonov") == "maxent"
+    scan_lbl = r"$\lambda$ scan" if maxent else r"$\alpha$ scan"
+    ax.plot(log_res, log_norm, "o-", color="#1b4f72", markersize=4, linewidth=1.2, label=scan_lbl)
 
     # Highlight chosen alpha using Matplotlib TeX math syntax
     idx = int(np.argmin(np.abs(result.alphas - result.alpha_opt))) if result.alphas is not None else 0
-    ax.plot(
-        log_res[idx],
-        log_norm[idx],
-        "r*",
-        markersize=10,
-        label=rf"Optimal $\alpha = {result.alpha_opt:.3g}$",
+    opt_lbl = (
+        rf"Optimal $\log_{{10}}\lambda = {np.log10(result.alpha_opt):.3g}$"
+        if maxent
+        else rf"Optimal $\alpha = {result.alpha_opt:.3g}$"
     )
+    ax.plot(log_res[idx], log_norm[idx], "r*", markersize=10, label=opt_lbl)
 
-    ax.set_xlabel(r"$\log_{10} \|\mathbf{D} - \mathbf{C} \mathbf{S}^T\|_F$")
-    ax.set_ylabel(r"$\log_{10} \|\mathbf{L} \mathbf{S}^T\|_F$")
+    if maxent:
+        ax.set_xlabel(r"$\log_{10} \chi^2$")
+        ax.set_ylabel(r"$\log_{10} (-S)$")
+        if title == "L-Curve Corner Detection":
+            title = "L-Curve (MaxEnt)"
+    else:
+        ax.set_xlabel(r"$\log_{10} \|\mathbf{D} - \mathbf{C} \mathbf{S}^T\|_F$")
+        ax.set_ylabel(r"$\log_{10} \|\mathbf{L} \mathbf{S}^T\|_F$")
     ax.set_title(title)
     ax.legend(loc="best")
 
+    return ax
+
+
+def plot_evidence(
+    result: LDAResult,
+    ax: plt.Axes | None = None,
+    title: str = "Regularisation strength (MaxEnt)",
+):
+    """Plot the Bayesian log-posterior and the GCV curve of a MaxEnt LDA against ``log10(lambda)``.
+
+    The posterior is shown relative to its maximum (``log p - log p_max``); the GCV score is
+    normalised to its minimum.  The chosen strength is marked.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+    """
+    pm.apply_style()
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 4))
+    if result.alphas is None or result.log_evidence is None:
+        ax.text(0.5, 0.5, "No scan available", ha="center", va="center")
+        return ax
+
+    loglam = np.log10(result.alphas)
+    rel = result.log_evidence - np.max(result.log_evidence)
+    ax.plot(loglam, rel, "o-", color="#1b4f72", markersize=3.5, linewidth=1.2)
+    ax.set_ylim(-40.0, 2.0)
+    near = loglam[rel > -400.0]
+    if near.size:
+        ax.set_xlim(near.min() - 0.3, near.max() + 0.3)
+    ax.set_xlabel(r"$\log_{10}\lambda$")
+    ax.set_ylabel(r"$\log p(\lambda|D) - \log p_{\max}$")
+    ax.axvline(np.log10(result.alpha_opt), color="r", linestyle="--", linewidth=1.0, label=rf"chosen ({result.alpha_method})")
+    if result.gcv_scores is not None:
+        ax2 = ax.twinx()
+        g = np.asarray(result.gcv_scores, dtype=float)
+        ax2.plot(loglam, g / np.min(g), "s-", color="#c0392b", markersize=3, linewidth=0.9, alpha=0.8)
+        ax2.set_ylabel("GCV / GCV$_{\\min}$")
+        vis = (rel > -400.0) if near.size else np.ones_like(rel, dtype=bool)
+        top = float(np.max(g[vis] / np.min(g))) if np.any(vis) else 1e3
+        ax2.set_ylim(0.9, max(1.5, 1.2 * top))
+    ax.set_title(title)
+    ax.legend(loc="upper right")
     return ax

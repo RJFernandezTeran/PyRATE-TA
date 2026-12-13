@@ -122,6 +122,144 @@ REFERENCES: dict[str, Reference] = {
         doi="10.1137/1034115",
         what="L-curve corner detection for automatic regularisation parameter selection in LDA",
     ),
+    "hobson1998": Reference(
+        key="hobson1998",
+        citation=(
+            "M. P. Hobson, A. N. Lasenby, "
+            "'The entropic prior for distributions with positive and negative values', "
+            "Mon. Not. R. Astron. Soc. 1998, 298, 905-908."
+        ),
+        doi="10.1046/j.1365-8711.1998.01707.x",
+        what="sign-unrestricted entropy used for maximum-entropy LDA",
+    ),
+    "lorenzfonfria2006": Reference(
+        key="lorenzfonfria2006",
+        citation=(
+            "V. A. Lorenz-Fonfria, H. Kandori, "
+            "'Transformation of Time-Resolved Spectra to Lifetime-Resolved Spectra by "
+            "Maximum Entropy Inversion of the Laplace Transform', "
+            "Appl. Spectrosc. 2006, 60, 407-417."
+        ),
+        doi="10.1366/000370206776593654",
+        what="multi-channel maximum-entropy inversion of the Laplace transform (M-MaxEnt-iLT)",
+    ),
+    "lorenzfonfria2007": Reference(
+        key="lorenzfonfria2007",
+        citation=(
+            "V. A. Lorenz-Fonfria, H. Kandori, "
+            "'Practical Aspects of the Maximum Entropy Inversion of the Laplace Transform "
+            "for the Quantitative Analysis of Multi-Exponential Data', "
+            "Appl. Spectrosc. 2007, 61, 74-84."
+        ),
+        doi="10.1366/000370207779701460",
+        what="entropy choice, regularisation-parameter selection and error estimates in maximum-entropy LDA",
+    ),
+    "bryan1990": Reference(
+        key="bryan1990",
+        citation=(
+            "R. K. Bryan, "
+            "'Maximum entropy analysis of oversampled data problems', "
+            "Eur. Biophys. J. 1990, 18, 165-174."
+        ),
+        doi="10.1007/BF02427376",
+        what="singular-space algorithm and Bayesian posterior for the regularisation parameter in maximum-entropy LDA",
+    ),
+    "langowski1991": Reference(
+        key="langowski1991",
+        citation=(
+            "J. Langowski, R. Bryan, "
+            "'Maximum Entropy Analysis of Photon Correlation Spectroscopy Data Using a "
+            "Bayesian Estimate for the Regularization Parameter', "
+            "Macromolecules 1991, 24, 6346-6348."
+        ),
+        doi="10.1021/ma00023a045",
+        what="Bayesian estimate of the regularisation parameter and covariance of the maximum-entropy solution",
+    ),
+    "steinbach2002": Reference(
+        key="steinbach2002",
+        citation=(
+            "P. J. Steinbach, R. Ionescu, C. R. Matthews, "
+            "'Analysis of Kinetics Using a Hybrid Maximum-Entropy/Nonlinear-Least-Squares "
+            "Method: Application to Protein Folding', "
+            "Biophys. J. 2002, 82, 2244-2255."
+        ),
+        doi="10.1016/S0006-3495(02)75570-7",
+        what="hybrid maximum-entropy / nonlinear-least-squares kinetic inversion",
+    ),
+    "dorlhiac2017": Reference(
+        key="dorlhiac2017",
+        citation=(
+            "G. F. Dorlhiac, C. Fare, J. J. van Thor, "
+            "'PyLDM - An open source package for lifetime density analysis of "
+            "time-resolved spectroscopic data', "
+            "PLOS Comput. Biol. 2017, 13, e1005528."
+        ),
+        doi="10.1371/journal.pcbi.1005528",
+        what="regularised lifetime density analysis in time-resolved spectroscopy",
+    ),
+    "lorenzfonfria2007b": Reference(
+        key="lorenzfonfria2007b",
+        citation=(
+            "V. A. Lorenz-Fonfria, H. Kandori, "
+            "'Bayesian Maximum Entropy (Two-Dimensional) Lifetime Distribution "
+            "Reconstruction from Time-Resolved Spectroscopic Data', "
+            "Appl. Spectrosc. 2007, 61, 428-443."
+        ),
+        doi="10.1366/000370207780466172",
+        what="peak-to-peak prior model scaling and two-dimensional MaxEnt LDA reconstruction",
+    ),
+    "skilling1984": Reference(
+        key="skilling1984",
+        citation=(
+            "J. Skilling, R. K. Bryan, "
+            "'Maximum entropy image reconstruction: general algorithm', "
+            "Mon. Not. R. Astron. Soc. 1984, 211, 111-124."
+        ),
+        doi="10.1093/mnras/211.1.111",
+        what="Skilling-Bryan subspace MaxEnt optimisation and chi2 = N discrepancy criterion",
+    ),
+    "kumar2001": Reference(
+        key="kumar2001",
+        citation=(
+            "A. T. N. Kumar, L. Zhu, J. F. Christian, A. A. Demidov, P. M. Champion, "
+            "'On the Rate Distribution Analysis of Kinetic Data Using the Maximum Entropy Method: "
+            "Applications to Myoglobin Relaxation on the Nanosecond and Femtosecond Timescales', "
+            "J. Phys. Chem. B 2001, 105, 7847-7856."
+        ),
+        doi="10.1021/jp0101209",
+        what="signed multi-exponential rate distribution inversion in pump-probe spectroscopy",
+    ),
+    "buchli2013": Reference(
+        key="buchli2013",
+        citation=(
+            "B. Buchli, S. A. Waldauer, R. Walser, M. L. Donten, R. Pfister, N. Blochliger, "
+            "S. Steiner, A. Caflisch, O. Zerbe, P. Hamm, "
+            "'Kinetic response of a photoperturbed allosteric protein', "
+            "Proc. Natl. Acad. Sci. U.S.A. 2013, 110, 11725-11730."
+        ),
+        doi="10.1073/pnas.1306323110",
+        what="timescale-spectrum dynamical content metric in ultrafast IR spectroscopy",
+    ),
+    "stock2018": Reference(
+        key="stock2018",
+        citation=(
+            "G. Stock, P. Hamm, "
+            "'A non-equilibrium approach to allosteric communication', "
+            "Phil. Trans. R. Soc. B 2018, 373, 20170187."
+        ),
+        doi="10.1098/rstb.2017.0187",
+        what="RMS dynamical content profile D_RMS(tau) across probe frequencies",
+    ),
+    "gavish2014": Reference(
+        key="gavish2014",
+        citation=(
+            "M. Gavish, D. L. Donoho, "
+            "'The Optimal Hard Threshold for Singular Values is 4/sqrt(3)', "
+            "IEEE Trans. Inform. Theory 2014, 60, 5040-5053."
+        ),
+        doi="10.1109/TIT.2014.2323359",
+        what="Marchenko-Pastur singular-value noise floor estimator for automated spectral weighting",
+    ),
 }
 
 # Cited on start-up, in this order: the software paper first, then the paper

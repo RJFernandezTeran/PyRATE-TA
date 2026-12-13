@@ -261,31 +261,49 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
 
         for name in ("ShowDataButton", "ShowFitButton", "ShowResidualsButton"):
             self._connect(name, "toggled", lambda checked: checked and self._on_view_changed())
+
+        self._lda_view_button_group = getattr(self, "LDAPlotWhatButtonGroup", None)
+        if self._lda_view_button_group is None:
+            self._lda_view_button_group = QButtonGroup(self)
+            for name in ("LDAShowDataButton", "LDAShowFitButton", "LDAShowResidualsButton"):
+                btn = getattr(self, name, None)
+                if btn is not None:
+                    self._lda_view_button_group.addButton(btn)
+        self._lda_view_button_group.setExclusive(True)
+        for name in ("LDAShowDataButton", "LDAShowFitButton", "LDAShowResidualsButton"):
+            self._connect(name, "toggled", lambda checked: checked and self._on_view_changed())
+        self._connect("FittingTabWidget", "currentChanged", self._on_fitting_tab_changed)
+
         self._connect("RestrictFitCheckBox", "toggled", lambda *_: self._on_limits_changed())
         self._connect("LDARestrictFitCheckBox", "toggled", lambda *_: self._on_limits_changed())
+        self._connect("LDAConstantOffsetCheckBox", "toggled", self._on_lda_constant_offset_toggled)
         self._connect("LDAAlphaCombo", "currentTextChanged", self._on_lda_alpha_method_changed)
+        self._connect("LDARegulariserCombo", "currentIndexChanged", self._on_lda_regulariser_changed)
         self._connect("RunLDAButton", "clicked", self.run_lda_from_gui)
         self._connect("PlotLDAMapButton", "clicked", self.popout_lda_map)
         self._connect("PlotLCurveButton", "clicked", self.popout_l_curve)
         self._connect("PlotLDASliceButton", "clicked", self.popout_lda_slice)
+        self._connect("PlotLDAOffsetButton", "clicked", self.popout_lda_offset)
+        self._connect("PlotLDATrioButton", "clicked", self.popout_lda_trio)
         self._connect("SaveLDAMapPDATButton", "clicked", self.save_lda_map_pdat)
+        self._connect("SaveLDASessionButton", "clicked", self.save_lda_session)
+        self._connect("LoadLDASessionButton", "clicked", self.load_lda_session)
+        self._connect("ExportLDAResultsButton", "clicked", self.export_lda_results)
         self._connect("LDACitationsButton", "clicked", self.show_lda_citations)
-        self._connect(
+        for _chk_name in (
             "LDADynamicalContentCheckBox",
-            "toggled",
-            lambda *_: (
-                getattr(self, "lda_result", None) is not None
-                and self._render_lda_plots(self.lda_result)
-            ),
-        )
-        self._connect(
             "LDAPeaksCheckBox",
-            "toggled",
-            lambda *_: (
-                getattr(self, "lda_result", None) is not None
-                and self._render_lda_plots(self.lda_result)
-            ),
-        )
+            "LDAInvertSignCheckBox",
+            "LDACropTauCheckBox",
+        ):
+            self._connect(
+                _chk_name,
+                "toggled",
+                lambda *_: (
+                    getattr(self, "lda_result", None) is not None
+                    and self._render_lda_plots(self.lda_result)
+                ),
+            )
 
         self._connect("PP_ContourplotButton", "clicked", lambda: self._popout("contour"))
         self._connect("PP_SurfaceplotButton", "clicked", lambda: self._popout("surface"))
@@ -333,7 +351,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             from PyQt6.QtGui import QAction
 
             menu_file.addSeparator()
-            act_pm = QAction("Open in PyMORGAN (Spectral Processing & 2D-IR)...", self)
+            act_pm = QAction("Open in PyMORGAN (Spectral Processing && 2D-IR)...", self)
             act_pm.setToolTip(
                 "Launch PyMORGAN to process, chirp-correct, or stitch transient spectra"
             )
@@ -868,6 +886,8 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             self._last_dir = str(settings.default_datadir)
         if self.dataset is not None:
             self.render_all()
+        if getattr(self, "lda_result", None) is not None and hasattr(self, "_render_lda_plots"):
+            self._render_lda_plots(self.lda_result)
 
     def _check_for_updates(self):
         """Interactive check for new GitHub releases or bleeding-edge main branch updates."""

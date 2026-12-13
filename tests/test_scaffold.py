@@ -140,12 +140,21 @@ def test_every_setting_reaches_the_panel():
     names = {f.name for f in fields(pr.Settings)}
     specs = pr.Settings.field_specs()
     deliberately_hidden = {
-        "lda_n_lifetimes",
+        "lda_points_per_decade",
         "lda_tau_min",
         "lda_tau_max",
+        "lda_regulariser",
         "lda_regularisation",
         "lda_alpha",
+        "lda_lambda",
+        "lda_nef",
+        "lda_maxent_average",
         "lda_non_negative",
+        "lda_constant_offset",
+        "lda_penalise_offset",
+        "lda_dynamical_content",
+        "lda_invert_sign",
+        "lda_crop_tau",
         "panel_left",
         "panel_right",
         "panel_top",
@@ -159,6 +168,9 @@ def test_every_setting_reaches_the_panel():
     assert names - set(specs) == deliberately_hidden
     assert all(spec.get("kind") for spec in specs.values())
     assert all(spec.get("tab") for spec in specs.values())
+    assert "variable_projection" not in names and "t_min" not in names
+    assert "clip" not in {str(m) for m in pr.IRFMode}
+    assert specs["lda_cmap"]["tab"] == "lda" and specs["lda_maxent_prior"]["tab"] == "lda"
 
 
 def test_the_theme_choices_come_from_pymorgan():

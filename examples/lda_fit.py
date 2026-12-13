@@ -43,7 +43,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("path", nargs="?", help="dataset to analyse (any format PyMORGAN reads)")
     parser.add_argument("--data-type", default="PDAT", help="loader to use (default: PDAT)")
-    parser.add_argument("--n-taus", type=int, default=100, help="number of grid points (default 100)")
+    parser.add_argument("--points-per-decade", type=float, default=20.0, help="lifetime grid points per decade (default: 20)")
     parser.add_argument("--penalty", default="d2", choices=["d2", "d1", "ridge"], help="regularisation penalty")
     parser.add_argument("--alpha-method", default="lcurve", choices=["lcurve", "gcv"], help="alpha selection method")
     parser.add_argument("--alpha", type=float, default=None, help="manual alpha value")
@@ -71,12 +71,12 @@ def main(argv=None) -> int:
         t = dataset.delays
         print(f"Loaded {path.name}: {dataset!r}")
 
-    print(f"Running LDA ({args.n_taus} taus, penalty={args.penalty!r}, method={args.alpha_method!r})...")
+    print(f"Running LDA ({args.points_per_decade:g} pts/decade, penalty={args.penalty!r}, method={args.alpha_method!r})...")
     alpha_val = args.alpha if args.alpha is not None else "auto"
     res = solve_lda(
         data,
         t=t if isinstance(data, np.ndarray) else None,
-        n_taus=args.n_taus,
+        points_per_decade=args.points_per_decade,
         penalty=args.penalty,
         alpha=alpha_val,
         alpha_method=args.alpha_method,

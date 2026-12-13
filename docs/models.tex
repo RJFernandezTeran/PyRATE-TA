@@ -184,18 +184,19 @@ modified Gaussian,
   \label{eq:emg}
 \end{equation}
 
-which is both faster and better conditioned than numerical convolution. The
-three handling modes are \code{None} (no IRF), \code{Gaussian}
-(equation~\ref{eq:emg}) and \code{Clip} (drop the delays below \code{t\_min}
-instead of modelling the response).
+which is both faster and better conditioned than numerical convolution. Two
+IRF handling modes are supported: \code{None} (no IRF) and \code{Gaussian}
+(equation~\ref{eq:emg}); to exclude early delays altogether, set
+\code{time\_limits} or restrict the Explorer display window.
 
 \subsection{The coherent artefact}
 
 The signal around $t=0$ contains contributions --- cross-phase modulation,
 two-photon absorption, stimulated Raman --- that no kinetic model describes.
-Two treatments are supported: clipping the early delays, or adding artefact
-components (the IRF and its first derivatives) to the model. Clipping changes
-which data the fit saw, so the applied \code{t\_min} is part of the result's
+Two treatments are supported: restricting the delay window via
+\code{time\_limits} / plot limits, or adding artefact components (the IRF and
+its first derivatives) to the model. Window selection changes which data the
+fit saw, so the applied \code{delay\_range} is part of the result's
 reproducibility payload (section~\ref{sec:repro}) and not merely a plotting
 choice.
 

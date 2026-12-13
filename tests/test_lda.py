@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from pyrate_ta.fit.lda import build_penalty_matrix, solve_lda
 from pyrate_ta.results.lda_result import LDAResult
@@ -201,9 +202,103 @@ def test_lda_result_metrics_and_peaks():
     d_dyn = res.integrated_dynamics("dynamical_content")
     assert len(d_dyn) == 15
     assert np.all(d_dyn >= 0)
-    assert np.allclose(d_dyn, np.sqrt(np.sum(res.S_map**2, axis=0)))
+    assert np.allclose(d_dyn, np.sqrt(np.mean(res.S_map**2, axis=0)))
 
     pks_abs = res.find_peaks("abs")
     pks_dyn = res.find_peaks("dynamical_content")
     assert isinstance(pks_abs, list)
     assert isinstance(pks_dyn, list)
+
+
+def test_lda_points_per_decade_and_override():
+    t = np.geomspace(0.1, 100.0, 40)
+    D = np.exp(-t[:, None] / 5.0) @ np.array([[1.0, -0.5]])
+
+    res_10 = solve_lda(D, t=t, tau_range=(0.1, 100.0), points_per_decade=10, alpha=0.05)
+    assert res_10.n_taus == 31
+    assert np.isclose(res_10.points_per_decade, 10.0)
+
+    res_def = solve_lda(D, t=t, tau_range=(0.1, 100.0), alpha=0.05)
+    assert res_def.n_taus == 61
+    assert np.isclose(res_def.points_per_decade, 20.0)
+
+    with pytest.raises(ValueError, match="not both"):
+        solve_lda(D, t=t, tau_range=(0.1, 100.0), n_taus=25, points_per_decade=10, alpha=0.05)
+
+    with pytest.raises(ValueError, match="positive"):
+        solve_lda(D, t=t, tau_range=(0.1, 100.0), points_per_decade=0, alpha=0.05)
+
+    res_override = solve_lda(D, t=t, tau_range=(0.1, 100.0), n_taus=25, alpha=0.05)
+    assert res_override.n_taus == 25
+
+
+def test_plot_lda_map_contour_styling_invert_crop_and_offset():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import pymorgan as pm
+
+    from pyrate_ta.plot.lda import plot_lda_map, plot_lda_offset
+    from pyrate_ta.plot.matrix import plot_data_fit_residuals
+    from pyrate_ta.plot.traces import plot_kinetics_with_residuals
+
+    t = np.geomspace(0.2, 40.0, 50)
+    probe = np.linspace(500.0, 620.0, 12)
+    band = np.exp(-((probe - 555.0) ** 2) / (2 * 18.0**2))
+    D = np.outer(np.exp(-t / 3.0), band) + 0.15 * band[None, :]
+    ds = pm.Dataset1D(D[:, :, None], t, probe, {"unitsT_ltx": "ps", "unitsL_ltx": "nm"})
+    res = solve_lda(
+        ds,
+        tau_range=(0.05, 200.0),
+        points_per_decade=15,
+        alpha=0.05,
+        constant_offset=True,
+    )
+
+    ax_map, ax_int = plot_lda_map(res, invert_sign=True, crop_to_delays=True)
+    ylim = ax_map.get_ylim()
+    assert ylim[0] >= 0.2 * 0.99 and ylim[1] <= 40.0 * 1.01
+    assert "D_RMS" in ax_int.get_title() or "RMS" in ax_int.get_title() or "D(" in ax_int.get_title()
+    # Filled contour + overlaid contour lines
+    assert len(ax_map.collections) >= 2
+
+    ax_off = plot_lda_offset(res)
+    assert len(ax_off.lines) >= 1
+
+    ax_data, ax_fit, ax_res = plot_data_fit_residuals(res, ds)
+    assert ax_data is not None and ax_fit is not None and ax_res is not None
+    plot_kinetics_with_residuals(ds, [555.0], fit=res, incl_residuals=True)
+    plt.close("all")
+
+
+def test_lda_result_citations_and_steinbach_fix():
+    res = solve_lda(
+        np.exp(-np.linspace(0.1, 20.0, 30)[:, None] / 3.0) @ np.ones((1, 4)),
+        t=np.linspace(0.1, 20.0, 30),
+        n_taus=15,
+        alpha=0.05,
+    )
+    txt = res.format_citations()
+    assert "Matthews, C. R." in txt
+    assert "Steinbach, P. J., Ionescu, R., & Champion" not in txt
+    assert "10.1098/rstb.2017.0187" in txt
+    assert "10.1073/pnas.1306323110" in txt
+
+    res_me = solve_lda(
+        np.exp(-np.linspace(0.1, 20.0, 30)[:, None] / 3.0) @ np.array([[1.0, -1.0, 0.5, -0.5]]),
+        t=np.linspace(0.1, 20.0, 30),
+        n_taus=15,
+        regulariser="maxent",
+        sigma=1e-3,
+        alpha_method="chi2",
+    )
+    txt_me = res_me.format_citations()
+    for doi in (
+        "10.1366/000370207780466172",
+        "10.1093/mnras/211.1.111",
+        "10.1021/jp0101209",
+        "10.1109/TIT.2014.2323359",
+    ):
+        assert doi in txt_me
+

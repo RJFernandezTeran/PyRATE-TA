@@ -56,7 +56,7 @@ fit = pr.fit_target(data, scheme="A_eq_B_to_C", taus=[2.0, 5.0, 20.0, 200.0])
 fit = pr.fit_kinetics(t, y, n_components=2)
 
 # Lifetime density analysis
-lda = pr.fit.lda.solve_lda(data, n_taus=100, alpha="auto", non_negative=True)
+lda = pr.fit.lda.solve_lda(data, points_per_decade=20, alpha="auto", non_negative=True)
 \end{lstlisting}
 
 Every fit routine is callable headlessly: a fit must be reachable and testable
@@ -195,18 +195,81 @@ methods are available:
     refits the LDA \code{n\_bootstraps} times and records the standard
     deviation of the integrated amplitude $A(\tau) = \sum_p |S_{p,i}|$ as a
     confidence estimate.
-  \item[\code{find\_peaks}] Automatic peak centroid detection from
-    $A(\tau)$, using \code{scipy.signal.find\_peaks} with a 5\% prominence
-    threshold.
+  \item[\code{find\_peaks}] Automatic peak centroid detection from the RMS
+    dynamical content $D_{\mathrm{RMS}}(\tau) = \sqrt{\frac{1}{N_p}\sum_p S_{p,i}^2}$
+    (Stock \& Hamm 2018; pass \code{metric="abs"} for $\sum_p |S_{p,i}|$),
+    using \code{scipy.signal.find\_peaks} with a 5\% prominence threshold.
   \item[\code{coherent\_artifact}] Appends the same IRF-derivative basis as
     the discrete engines (section~\ref{sec:artefact}) to absorb time-zero
     contributions, leaving the regularised columns for the kinetics only.
+  \item[\code{constant\_offset}] Appends a non-decaying constant offset
+    spectrum $a_0(\lambda)$ ($\tau = \infty$). Unpenalised by default
+    (\code{penalise\_offset=False}); set \code{penalise\_offset=True} to
+    regularise it alongside the lifetime amplitudes.
 \end{description}
 
 The result is an \code{LDAResult} object (section~\ref{sec:results-lda})
-carrying the density map, the alpha scan diagnostics, residuals, and optional
+carrying the density map, fitted surface \code{D\_fit}, optional
+\code{offset\_spectrum}, alpha scan diagnostics, residuals, and optional
 bootstrap errors. It exports the map to PyMORGAN's PDAT format via
 \code{.to\_pdat(path)}.
+
+\paragraph{Maximum-entropy regularisation.}
+Setting \code{regulariser="maxent"} replaces the quadratic Tikhonov penalty
+with sign-unrestricted maximum entropy (\code{pyrate\_ta.fit.maxent}),
+appropriate when decay and rise components share the same lifetime map
+(Skilling \& Bryan 1984; Hobson \& Lasenby 1998; Kumar et al.\ 2001;
+L\'orenz-Fonfr\'ia \& Kandori 2006, 2007). For each probe column $j$ with
+weighted kernel $\mathbf{T} = \mathbf{W}\mathbf{A}$ and weighted data
+$\mathbf{d}_j$, the solver maximises
+
+\begin{equation}
+  Q(\mathbf{h}_j) = \alpha\, S_1(\mathbf{h}_j, \mathbf{m}_j)
+  - \tfrac{1}{2}\lVert \mathbf{T}\mathbf{h}_j - \mathbf{d}_j\rVert^2,
+  \quad
+  S_1 = \sum_k \Bigl[\psi_k - 2m_{jk} - h_{jk}\operatorname{asinh}\!\Bigl(\frac{h_{jk}}{2m_{jk}}\Bigr)\Bigr],
+  \label{eq:maxent}
+\end{equation}
+
+where $\psi_k = \sqrt{h_{jk}^2 + 4m_{jk}^2}$, a single regularisation strength
+$\alpha$ is shared by all probes (``global'' multi-channel MaxEnt; the user-facing
+parameter follows L\'orenz-Fonfr\'ia \& Kandori's convention $\lambda = 2\alpha$),
+and the default prior per grid point uses the peak-to-peak data range
+$M_{0,j} = \max_i d_{i,j} - \min_i d_{i,j}$
+(L\'orenz-Fonfr\'ia \& Kandori 2007b):
+$m_{jk} = M_{0,j} \times 10^{-\mathrm{NEF}} / N_k$
+(\code{nef}, default $2.0$; $0$ for broad distributions, $2$--$5$ for narrow
+bands on grids with $\ge 20$ points per decade). Dividing by $N_k$
+(\code{maxent\_prior="per\_point"}, default; pass \code{"per\_probe"} for the
+unscaled form) keeps the total prior mass and selected $\lambda$
+invariant to grid density. The grid density is specified by
+\code{points\_per\_decade} (default $20$), while \code{n\_taus} overrides it.
+Coherent-artefact columns and an unpenalised constant offset are projected out
+before the solve and stay outside the entropy.
+
+Because $-Q$ is strictly convex in $\mathbf{h}_j$, a Newton iteration with
+backtracking line search converges globally; each step is reduced via the
+Woodbury identity in the SVD singular space of $\mathbf{T}$ (Bryan 1990) and
+stopped when Bryan's convergence statistic satisfies $t \le \code{maxent\_tol}$
+(default $10^{-4}$). When \code{sigma} is omitted, the white-noise standard
+deviation is estimated from the raw pre-$t_0$ baseline (even when
+\code{delay\_range} crops out $t < t_0$) or, if unavailable, from the
+singular-value spectrum (Gavish--Donoho median rule). Strength selection uses
+\code{alpha\_method="chi2"} ($\chi^2 = N_\text{data}$, Skilling \& Bryan 1984
+discrepancy) by default (switching to \code{"bayes"} when
+\code{maxent\_average=True}), and also supports \code{"bayes"} (mode of the
+global Bryan 1990 posterior with a Jeffreys $1/\alpha$ prior, optionally
+averaging the maps over the $\lambda$ posterior), \code{"lcurve"} on
+$(\log_{10}\chi^2,\,\log_{10}(-S))$, \code{"gcv"} via the quadratic effective
+degrees of freedom $N_g$, \code{"gull"} ($-2\alpha S = N_g$), or a manual
+$\lambda$. Uncertainties on the integrated dynamics are computed both
+analytically from the Gaussian posterior covariance (\code{posterior\_std},
+Bryan 1990 eq.~23) and optionally via linearised-response residual
+bootstrapping (\code{n\_bootstraps}, L\'orenz-Fonfr\'ia \& Kandori 2007
+eq.~10). On a synthetic $150\times 300$ dataset with $100$ lifetimes
+(\code{scripts/benchmark\_lda.py}), Tikhonov L-curve runs in $1.79\,$s, MaxEnt
+Bayesian in $2.23\,$s ($2.17\,$s with posterior averaging), and MaxEnt with
+$50$ bootstraps in $3.57\,$s.
 
 \subsection{Watching a fit run}\label{sec:monitor}
 
@@ -332,11 +395,19 @@ Every result exposes \code{as\_species\_args()} (the adapter for PyMORGAN's
 
 \code{LDAResult} carries the density map \code{S\_map} of shape
 $(N_p \times M)$, the lifetime grid \code{tau\_grid} of length $M$, the chosen
-$\alpha$, the L-curve diagnostics, optional bootstrap errors, and a list of
-detected peaks. It also carries \code{citations()} and \code{format\_citations()},
-which enumerate the references for whichever algorithm combination was used, and
-\code{to\_pdat(path)}, which exports the 2D map to PyMORGAN's PDAT format for
-further plotting.
+strength \code{alpha\_opt} ($\alpha$ for Tikhonov, $\lambda$ for MaxEnt), the
+regulariser identity (\code{regulariser}, \code{nef}, \code{sigma},
+\code{chi2\_red}, \code{entropy}, \code{n\_good}, \code{convergence},
+\code{alpha\_averaged}), the scan diagnostics (\code{l\_curve\_points},
+\code{gcv\_scores}, \code{log\_evidence}), posterior and optional bootstrap
+errors (\code{posterior\_std}, \code{bootstrap\_std}), detected \code{peaks},
+and the dataset \code{source}. It also carries \code{citations()} and
+\code{format\_citations()}, which enumerate the references for whichever
+algorithm combination was used, and \code{to\_pdat(path)}, which exports the 2D
+map to PyMORGAN's PDAT format. Complete sessions are saved and reopened as
+\code{.prlda} archives via \code{save\_lda}/\code{load\_lda}, and
+\code{export\_lda\_results} writes the PDAT map, lifetime profile CSV, scan CSV,
+companion summary \code{.txt} and \code{.prlda} session together.
 
 \subsection{Reproducibility}\label{sec:repro}
 

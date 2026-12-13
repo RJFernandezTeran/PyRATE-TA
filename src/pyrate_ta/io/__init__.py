@@ -10,7 +10,8 @@ What lives here is the analysis session (``.prfit`` -- a compressed ``.npz``
 carrying both the arrays and a JSON reproducibility payload, so the numbers can
 never be separated from the record of how they were produced) together with
 clean single-header CSV exports of DAS/EAS/SAS spectra, concentration profiles
-``C(t)``, and companion human-readable ``.txt`` fit summary reports.
+``C(t)``, and companion human-readable ``.txt`` fit summary reports.  Lifetime density
+analyses have their own session (``.prlda``) and export bundle (:mod:`.lda_session`).
 """
 
 from __future__ import annotations
@@ -27,6 +28,15 @@ from .export import (
     export_surfaces,
     format_fit_report,
     make_timestamp,
+)
+from .lda_session import (
+    LDA_FORMAT_VERSION,
+    ExportedLDAPaths,
+    default_lda_session_path,
+    export_lda_results,
+    format_lda_report,
+    load_lda,
+    save_lda,
 )
 from .session import (
     FORMAT_VERSION,
@@ -53,4 +63,11 @@ __all__ = [
     "export_fit_results",
     "format_fit_report",
     "make_timestamp",
+    "save_lda",
+    "load_lda",
+    "default_lda_session_path",
+    "export_lda_results",
+    "format_lda_report",
+    "ExportedLDAPaths",
+    "LDA_FORMAT_VERSION",
 ]

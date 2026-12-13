@@ -71,8 +71,15 @@ class ModelTabMixin:
     def _init_irf_table(self):
         table = self.IRFtable
         table.setRowCount(2)
+        s = pr.get_settings()
+        if s.irf_fwhm is not None and float(s.irf_fwhm) > 0:
+            fwhm_init = float(s.irf_fwhm)
+            fwhm_ub = max(0.5, 2.0 * fwhm_init)
+        else:
+            fwhm_init = 0.2
+            fwhm_ub = 0.5
         for row, (val, lb, ub, fixed) in enumerate(
-            ((0.0, -0.5, 0.5, True), (0.2, 0.05, 0.5, True))
+            ((0.0, -0.5, 0.5, True), (fwhm_init, 0.05, fwhm_ub, True))
         ):
             table.setItem(row, COL_TAU, _numeric_item(val))
             table.setItem(row, COL_LB, _numeric_item(lb))

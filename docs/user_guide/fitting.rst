@@ -62,7 +62,7 @@ Fitting Engines
    kfit = pr.fit_kinetics(t, y, n_components=2)
 
    # Lifetime Density Analysis (LDA)
-   lda = pr.fit.lda.solve_lda(data, n_taus=100, alpha="auto", non_negative=True)
+   lda = pr.fit.lda.solve_lda(data, points_per_decade=20, alpha="auto", non_negative=True)
 
 The Coherent Artefact Basis
 ---------------------------
@@ -155,10 +155,31 @@ regularisation (:mod:`pyrate_ta.fit.lda`):
 
 - **Additional options:** ``non_negative`` (per-pixel NNLS), ``svd_components`` (top-:math:`K`
   SVD pre-filtering), ``n_bootstraps`` (Monte Carlo residual resampling), ``find_peaks``
-  (automatic peak centroid detection on :math:`A(\tau) = \sum_p |S_{p,i}|`), and
-  ``coherent_artifact``.
-- **Export:** ``lda_result.to_pdat(path)`` exports the 2D lifetime-density map to PyMORGAN's
-  ``.pdat`` format.
+  (automatic peak centroid detection on RMS dynamical content
+  :math:`D_{\mathrm{RMS}}(\tau) = \sqrt{\frac{1}{N_p}\sum_p S_{p,i}^2}` or
+  ``metric="abs"``), ``coherent_artifact``, and ``constant_offset`` (non-decaying offset
+  spectrum :math:`a_0(\lambda)`, unpenalised by default or regularised with
+  ``penalise_offset=True``).
+- **Sign-unrestricted MaxEnt regularisation (``regulariser="maxent"``):** Replaces the
+  quadratic penalty with the Hobson–Lasenby signed entropy :math:`S_1` using a single regularisation
+  strength :math:`\lambda = 2\alpha` shared across all probe channels (Skilling & Bryan 1984;
+  Kumar et al. 2001; Lórenz-Fonfría & Kandori 2006, 2007a, 2007b) and peak-to-peak prior
+  :math:`M_{0,j} = \max_i d_{i,j} - \min_i d_{i,j}` scaled as
+  :math:`M_{0,j} \cdot 10^{-\mathrm{NEF}} / N_k` per grid point
+  (``nef=2.0`` default, ``maxent_prior="per_point"`` so the total prior mass and selected
+  :math:`\lambda` are invariant to grid density; pass ``maxent_prior="per_probe"`` for the
+  unscaled form). The grid is specified by ``points_per_decade`` (default ``20``),
+  and ``n_taus`` overrides it. Solved via Newton in amplitude space with Woodbury reduction in the
+  SVD singular space (Bryan 1990), estimating noise from the raw pre-:math:`t_0` baseline even when
+  ``delay_range`` excludes :math:`t < t_0`. Strength selection defaults to ``"chi2"``
+  (:math:`\chi^2 = N`, switching to ``"bayes"`` when ``maxent_average=True``) and also supports
+  ``"bayes"``, ``"lcurve"``, ``"gcv"``, ``"gull"``, or manual :math:`\lambda`, reporting both
+  analytical Gaussian posterior uncertainties (``posterior_std``) and optional linearised
+  bootstrap errors.
+- **Sessions & export:** ``lda_result.to_pdat(path)`` exports the 2D lifetime-density map to
+  PyMORGAN's ``.pdat`` format; :func:`~pyrate_ta.io.save_lda` / :func:`~pyrate_ta.io.load_lda`
+  store reproducible ``.prlda`` sessions and :func:`~pyrate_ta.io.export_lda_results` writes
+  the PDAT map, lifetime profile CSV, scan CSV, companion summary ``.txt`` and ``.prlda`` session.
 
 Weighting, Reduced :math:`\chi^2`, Uncertainties & Session Files (``.prfit``)
 -----------------------------------------------------------------------------

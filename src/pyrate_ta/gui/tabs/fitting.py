@@ -50,31 +50,52 @@ class FitTabMixin:
     # ------------------------------------------------------------------ #
     #                            Fit limits                              #
     # ------------------------------------------------------------------ #
+    def is_lda_tab_active(self) -> bool:
+        """True when the Lifetime Density Analysis tab is currently selected."""
+        tabs = getattr(self, "FittingTabWidget", None)
+        return bool(tabs is not None and tabs.currentIndex() == 1)
+
+    def active_explorer_result(self):
+        """Return the result (LDA or discrete fit) bound to the active analysis tab."""
+        if self.is_lda_tab_active():
+            return getattr(self, "lda_result", None)
+        return getattr(self, "fit_result", None)
+
     def restrict_to_display(self) -> bool:
+        if self.is_lda_tab_active():
+            chk = getattr(self, "LDARestrictFitCheckBox", None)
+            if chk is not None:
+                return bool(chk.isChecked())
         chk = getattr(self, "RestrictFitCheckBox", None)
         return bool(chk is not None and chk.isChecked())
 
-    def fit_limits(self):
+    def fit_limits(self, *, restrict: bool | None = None):
         """``(delay_range, probe_range)`` for the fit, or ``(None, None)``.
 
-        The probe window is converted to the dataset's native spectral unit;
-        the delay window is already in the dataset's time unit. Limits that do
-        not actually cut anything are returned as ``None``, so a result only
-        records a restriction when there was one.
+        When ``restrict`` (or the active tab's "Restrict fit to display limits"
+        checkbox) is unchecked, or when the displayed window spans the entire
+        dataset, the full delay range ``(delays.min(), delays.max())`` is
+        returned explicitly so ``prepare_dataset`` fits the complete dataset
+        rather than silently re-applying ``Settings.time_limits``.
         """
-        if not self.restrict_to_display() or self.plot_controls is None or self.dataset is None:
+        if self.dataset is None:
             return None, None
+
+        delays = np.asarray(self.dataset.delays, dtype=float)
+        full_delays = (float(np.nanmin(delays)), float(np.nanmax(delays)))
+        use_restrict = self.restrict_to_display() if restrict is None else bool(restrict)
+        if not use_restrict or self.plot_controls is None:
+            return full_delays, None
 
         delay_range = tuple(float(v) for v in self.plot_controls.ylim())
         probe_display = self.plot_controls.xlim()
         probe_native = tuple(float(v) for v in self.plot_controls.probe_to_native(probe_display))
         probe_range = (min(probe_native), max(probe_native))
 
-        delays = np.asarray(self.dataset.delays, dtype=float)
         probe = np.asarray(self.dataset.probe, dtype=float)
-        if delay_range[0] <= delays.min() and delay_range[1] >= delays.max():
-            delay_range = None
-        if probe_range[0] <= probe.min() and probe_range[1] >= probe.max():
+        if delay_range[0] <= full_delays[0] and delay_range[1] >= full_delays[1]:
+            delay_range = full_delays
+        if probe_range[0] <= np.nanmin(probe) and probe_range[1] >= np.nanmax(probe):
             probe_range = None
         return delay_range, probe_range
 
@@ -82,14 +103,10 @@ class FitTabMixin:
         """One line naming what will actually be fitted, for the status bar."""
         delay_range, probe_range = self.fit_limits()
         effective_delay = delay_range
-        if effective_delay is None and self.dataset is not None:
-            s = pr.get_settings()
-            if s.time_limits is not None:
-                delays = np.asarray(self.dataset.delays, dtype=float)
-                t_lo = float(delays.min()) if s.time_limits[0] is None else float(s.time_limits[0])
-                t_hi = float(delays.max()) if s.time_limits[1] is None else float(s.time_limits[1])
-                if t_lo > delays.min() or t_hi < delays.max():
-                    effective_delay = (t_lo, t_hi)
+        if self.dataset is not None and effective_delay is not None:
+            delays = np.asarray(self.dataset.delays, dtype=float)
+            if effective_delay[0] <= np.nanmin(delays) and effective_delay[1] >= np.nanmax(delays):
+                effective_delay = None
 
         if effective_delay is None and probe_range is None:
             return "fitting the whole dataset"
@@ -1206,6 +1223,18 @@ class FitTabMixin:
     #                            Displaying                              #
     # ------------------------------------------------------------------ #
     def current_view(self) -> str:
+        if self.is_lda_tab_active():
+            if getattr(self, "lda_result", None) is None:
+                return "data"
+            res_btn = getattr(self, "LDAShowResidualsButton", None)
+            if res_btn is not None and res_btn.isChecked():
+                return "residuals"
+            fit_btn = getattr(self, "LDAShowFitButton", None)
+            if fit_btn is not None and fit_btn.isChecked():
+                return "fit"
+            return "data"
+        if getattr(self, "fit_result", None) is None:
+            return "data"
         if getattr(self, "ShowResidualsButton", None) is not None and (
             self.ShowResidualsButton.isChecked()
         ):
@@ -1219,7 +1248,17 @@ class FitTabMixin:
         if self.dataset is None:
             return
         self.render_all()
-        if getattr(self, "fit_result", None) is not None:
+        if not self.is_lda_tab_active() and getattr(self, "fit_result", None) is not None:
+            self._render_species_spectra()
+
+    def _on_fitting_tab_changed(self, *_args):
+        """Sync Explorer overlays, limit status and species spectra when switching tabs."""
+        if self.dataset is None:
+            return
+        if hasattr(self, "statusBar") and self.statusBar():
+            self.statusBar().showMessage(self.describe_fit_limits(), 4000)
+        self.render_all()
+        if not self.is_lda_tab_active() and getattr(self, "fit_result", None) is not None:
             self._render_species_spectra()
 
     def _render_species_spectra(self):

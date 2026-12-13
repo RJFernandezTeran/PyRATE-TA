@@ -45,7 +45,6 @@ class IRFMode(StrEnum):
 
     NONE = "None"  # no IRF; the model is evaluated directly
     GAUSSIAN = "Gaussian"  # analytic Gaussian-convolved exponentials
-    CLIP = "Clip"  # skip early delays instead of modelling the IRF
 
 
 class Regularisation(StrEnum):
@@ -53,7 +52,16 @@ class Regularisation(StrEnum):
 
     LCURVE = "L-curve"  # corner of the residual-vs-norm trade-off curve
     GCV = "GCV"  # generalised cross-validation
-    FIXED = "Fixed"  # use lda_alpha as given, choose nothing
+    FIXED = "Fixed"  # use lda_alpha / lda_lambda as given, choose nothing
+    BAYESIAN = "Bayesian"  # posterior mode of the strength (MaxEnt only; Bryan 1990)
+    DISCREPANCY = "Discrepancy"  # chi2 = N (Morozov for Tikhonov)
+
+
+class LDARegulariser(StrEnum):
+    """Which regulariser the LDA uses."""
+
+    TIKHONOV = "Tikhonov"  # linear smoothness / ridge penalty
+    MAXENT = "MaxEnt"  # sign-unrestricted maximum entropy, one strength for all probes
 
 
 class ModelType(StrEnum):
@@ -83,20 +91,14 @@ class Settings:
     xtol: float = 1e-8
     # Hard cap on optimiser iterations; exceeding it is a non-convergence.
     max_iterations: int = 2000
-    # Solve the linear amplitudes by least squares at each step (variable
-    # projection) instead of putting them in the optimiser's parameter vector.
-    # Off is almost always the wrong choice; exposed for diagnostics only.
-    variable_projection: bool = True
 
     # --- Instrument response --------------------------------------------- #
     irf_mode: IRFMode = IRFMode.GAUSSIAN
     # Fixed IRF FWHM in the dataset's time unit; None fits it as a parameter.
-    irf_fwhm: float | None = None
-    # Delays below this are dropped when irf_mode is CLIP (dataset time unit).
     # The coherent artefact is deliberately *not* a setting: it is a per-fit
     # choice (the checkbox beside the IRF table, or coherent_artifact=True on
     # any engine), not a standing preference.
-    t_min: float | None = None
+    irf_fwhm: float | None = None
 
     # --- Weighting -------------------------------------------------------- #
     # Weight the residuals by the per-point noise when the dataset carries one
@@ -114,19 +116,52 @@ class Settings:
     degeneracy_warn_ratio: float = 1.2
 
     # --- Lifetime density analysis (LDA) ---------------------------------- #
-    # Number of fixed lifetimes on the log-spaced grid the LDA solves over.
-    lda_n_lifetimes: int = 100
+    # Density (points per decade) of the log-spaced lifetime grid the LDA solves over.
+    lda_points_per_decade: int = 20
     # Grid limits in the dataset time unit; None spans the measured window.
     lda_tau_min: float | None = None
     lda_tau_max: float | None = None
-    # How the Tikhonov regularisation strength is chosen.
+    # Regulariser: Tikhonov (linear penalty) or sign-unrestricted maximum entropy.
+    lda_regulariser: LDARegulariser = LDARegulariser.TIKHONOV
+    # How the regularisation strength is chosen. Bayesian applies to MaxEnt only
+    # (Tikhonov then falls back to the L-curve).
     lda_regularisation: Regularisation = Regularisation.LCURVE
-    # Strength used when lda_regularisation is Fixed (and the starting point
+    # Tikhonov strength used when lda_regularisation is Fixed (and the starting point
     # for the automatic searches).
     lda_alpha: float = 1e-3
+    # MaxEnt strength lambda (Lorenz-Fonfria & Kandori convention) used when
+    # lda_regularisation is Fixed.
+    lda_lambda: float = 100.0
+    # MaxEnt nonlinearity enhancement factor: prior = M0 * 10**(-NEF).
+    # 0 for broad lifetime distributions, 2-5 for narrow bands.
+    lda_nef: float = 2.0
+    # MaxEnt with Bayesian strength only: average maps over the lambda posterior
+    # (Bryan 1990) instead of returning the posterior mode.
+    lda_maxent_average: bool = False
+    # MaxEnt prior normalisation: "per_point" (M0*10^-NEF/Nk, grid-invariant)
+    # or "per_probe" (M0*10^-NEF, legacy).
+    lda_maxent_prior: str = "per_point"
     # Constrain the amplitude distribution to be non-negative. Off by default:
     # a transient spectrum legitimately has both signs.
     lda_non_negative: bool = False
+    # Include a non-decaying constant offset spectrum a0 (tau = inf) in LDA.
+    lda_constant_offset: bool = False
+    # Regularise a0 inside S1 (MaxEnt) / unit ridge (Tikhonov) instead of projecting it out unpenalised.
+    lda_penalise_offset: bool = False
+    # Plot RMS dynamical content D_RMS(tau) = sqrt(mean(S^2)) in the 2D LDA side panel.
+    lda_dynamical_content: bool = True
+    # Invert plotted LDA amplitude sign (-S) on maps, slices, and offset spectra.
+    lda_invert_sign: bool = False
+    # Crop plotted lifetime axis on LDA maps/slices to the fitted delay window.
+    lda_crop_tau: bool = False
+    # Fine 2D LDA contour plotting defaults (matching PyMORGAN contour conventions).
+    lda_cmap: str = "DkRd/Wh/DkBu"
+    lda_n_contours: int = 40
+    lda_white_levels: int = 2
+    lda_contour_lines: bool = True
+    lda_contour_skip: int = 2
+    lda_contour_color: str = "k"
+    lda_contour_linewidth: float = 0.5
 
     # --- Overlay style (data vs fit) --------------------------------------- #
     # How the measured traces are drawn in the embedded panels: markers, so the
@@ -327,21 +362,36 @@ class Settings:
             "ftol": "solver",
             "xtol": "solver",
             "max_iterations": "solver",
-            "variable_projection": "solver",
             "degeneracy_warn_ratio": "solver",
             "use_noise_weights": "solver",
             "noise_floor_fraction": "solver",
             # [irf]
             "irf_mode": "irf",
             "irf_fwhm": "irf",
-            "t_min": "irf",
             # [lda]
-            "lda_n_lifetimes": "lda",
+            "lda_points_per_decade": "lda",
             "lda_tau_min": "lda",
             "lda_tau_max": "lda",
+            "lda_regulariser": "lda",
             "lda_regularisation": "lda",
             "lda_alpha": "lda",
+            "lda_lambda": "lda",
+            "lda_nef": "lda",
+            "lda_maxent_average": "lda",
+            "lda_maxent_prior": "lda",
             "lda_non_negative": "lda",
+            "lda_constant_offset": "lda",
+            "lda_penalise_offset": "lda",
+            "lda_dynamical_content": "lda",
+            "lda_invert_sign": "lda",
+            "lda_crop_tau": "lda",
+            "lda_cmap": "lda",
+            "lda_n_contours": "lda",
+            "lda_white_levels": "lda",
+            "lda_contour_lines": "lda",
+            "lda_contour_skip": "lda",
+            "lda_contour_color": "lda",
+            "lda_contour_linewidth": "lda",
             # [plots]
             "data_marker": "plots",
             "data_alpha": "plots",
@@ -406,27 +456,55 @@ class Settings:
             "ftol": "Termination tolerance on the cost function.",
             "xtol": "Termination tolerance on the parameter vector.",
             "max_iterations": "Cap on optimiser iterations; exceeding it is a non-convergence.",
-            "variable_projection": (
-                "Solve the amplitudes in closed form. Off is a diagnostic, not a normal mode."
-            ),
             "degeneracy_warn_ratio": "Warn when two lifetimes come within this factor.",
             "use_noise_weights": (
                 "Weight residuals by the per-point noise, making the statistic a reduced "
                 "chi-squared instead of the SSR. Requires a .pdatn sibling or single scans."
             ),
             "noise_floor_fraction": "Clip sigma below this fraction of its median.",
-            "irf_mode": "None / Gaussian / Clip.",
+            "irf_mode": "None / Gaussian.",
             "irf_fwhm": "Fixed IRF FWHM in the dataset time unit; empty fits it.",
-            "t_min": "Drop delays below this when irf_mode = Clip.",
-            "lda_n_lifetimes": "Points on the log-spaced lifetime grid.",
+            "lda_points_per_decade": (
+                "Points per decade on the log-spaced lifetime grid (grid size follows from the lifetime range)."
+            ),
             "lda_tau_min": "Grid lower limit; empty spans the measured window.",
             "lda_tau_max": "Grid upper limit; empty spans the measured window.",
-            "lda_regularisation": "How the Tikhonov strength is chosen: L-curve / GCV / Fixed.",
-            "lda_alpha": "Strength used when lda_regularisation = Fixed.",
+            "lda_regulariser": "Tikhonov (linear penalty) or MaxEnt (sign-unrestricted maximum entropy).",
+            "lda_regularisation": (
+                "How the strength is chosen: L-curve / GCV / Fixed / Bayesian (MaxEnt only) / "
+                "Discrepancy (chi2 = N)."
+            ),
+            "lda_alpha": "Tikhonov strength used when lda_regularisation = Fixed.",
+            "lda_lambda": "MaxEnt strength lambda used when lda_regularisation = Fixed.",
+            "lda_nef": "MaxEnt nonlinearity enhancement factor: 0 broad, 2-5 narrow lifetime bands.",
+            "lda_maxent_average": (
+                "Average MaxEnt maps over the lambda posterior (Bayesian strength only) "
+                "instead of returning the mode."
+            ),
+            "lda_maxent_prior": (
+                "MaxEnt prior normalisation: per_point (M0·10^-NEF/Nk, grid-invariant; default) "
+                "or per_probe (M0·10^-NEF)."
+            ),
             "lda_non_negative": (
                 "Constrain the distribution to be non-negative. Off by default: a transient "
                 "spectrum legitimately has both signs."
             ),
+            "lda_constant_offset": "Include a non-decaying constant offset (tau = inf) in LDA.",
+            "lda_penalise_offset": (
+                "Regularise the constant offset inside S1 / ridge instead of projecting it out unpenalised."
+            ),
+            "lda_dynamical_content": (
+                "Plot RMS dynamical content D_RMS(tau) = sqrt(mean(S^2)) in the 2D LDA map side panel."
+            ),
+            "lda_invert_sign": "Invert plotted LDA amplitude sign (-S) on maps, slices, and offset plots.",
+            "lda_crop_tau": "Crop plotted lifetime (tau) axis to the positive fitted delay window.",
+            "lda_cmap": "Colourmap used for 2D LDA maps (e.g. DkRd/Wh/DkBu, Rd/Wh/Bu v2, vik, berlin).",
+            "lda_n_contours": "Number of symmetric contour bands in the 2D LDA map.",
+            "lda_white_levels": "Number of central zero-crossing contour bands rendered white.",
+            "lda_contour_lines": "Overlay contour lines on top of the filled 2D LDA map.",
+            "lda_contour_skip": "Draw a contour line every N levels counting outward from zero.",
+            "lda_contour_color": "Matplotlib colour for 2D LDA contour lines (e.g. k, #222222).",
+            "lda_contour_linewidth": "Line width (pt) for 2D LDA contour lines.",
             "data_marker": "Marker for the measured traces (any Matplotlib marker, e.g. o . s ^).",
             "data_alpha": "Opacity of the data markers, 0 to 1.",
             "data_markersize": "Marker size for the data points.",
@@ -453,6 +531,9 @@ class Settings:
             "plot_species_after_fit": "Open the DAS/EAS/SAS window automatically after a fit.",
             "plot_profiles_after_fit": (
                 "Open the concentration-profile window automatically after a fit."
+            ),
+            "plot_trio_after_fit": (
+                "Open the Data + Fit + Residuals comparison window automatically after a fit."
             ),
             "open_scheme_after_fit": "Open the kinetic-scheme diagram automatically after a fit.",
             "autosave_session": "Write the fit session next to the dataset after a fit.",
@@ -543,12 +624,6 @@ _SPEC_OVERRIDES: dict[str, dict[str, Any]] = {
         "tab": "fit",
         "tooltip": "Fixed IRF width; leave blank to fit it.",
     },
-    "t_min": {
-        "label": "Clip before",
-        "kind": "float",
-        "tab": "fit",
-        "tooltip": "Drop delays below this value (IRF mode 'Clip').",
-    },
     "use_noise_weights": {
         "label": "Weight by noise",
         "kind": "bool",
@@ -569,12 +644,39 @@ _SPEC_OVERRIDES: dict[str, dict[str, Any]] = {
     # *not* shown in the settings dialog because those widgets are the canonical
     # control surface for LDA; exposing them in two places would invite
     # confusion about which one wins.
-    "lda_n_lifetimes": {"skip": True},
+    "lda_points_per_decade": {"skip": True},
     "lda_tau_min": {"skip": True},
     "lda_tau_max": {"skip": True},
+    "lda_regulariser": {"skip": True},
     "lda_regularisation": {"skip": True},
     "lda_alpha": {"skip": True},
+    "lda_lambda": {"skip": True},
+    "lda_nef": {"skip": True},
+    "lda_maxent_average": {"skip": True},
     "lda_non_negative": {"skip": True},
+    "lda_constant_offset": {"skip": True},
+    "lda_penalise_offset": {"skip": True},
+    "lda_dynamical_content": {"skip": True},
+    "lda_invert_sign": {"skip": True},
+    "lda_crop_tau": {"skip": True},
+    "lda_maxent_prior": {
+        "label": "MaxEnt prior scaling",
+        "kind": "choice",
+        "choices": ["per_point", "per_probe"],
+        "tab": "lda",
+    },
+    "lda_cmap": {
+        "label": "2D map colourmap",
+        "kind": "choice",
+        "choices": ["DkRd/Wh/DkBu", "Rd/Wh/Bu v2", "Seismic", "Jet", "vik", "berlin", "RdBu_r"],
+        "tab": "lda",
+    },
+    "lda_n_contours": {"label": "2D map contour levels", "kind": "int", "min": 6, "max": 200, "tab": "lda"},
+    "lda_white_levels": {"label": "Zero white levels", "kind": "int", "min": 0, "max": 20, "tab": "lda"},
+    "lda_contour_lines": {"label": "Draw contour lines", "kind": "bool", "tab": "lda"},
+    "lda_contour_skip": {"label": "Contour line step (every N levels)", "kind": "int", "min": 1, "max": 20, "tab": "lda"},
+    "lda_contour_color": {"label": "Contour line colour", "kind": "text", "tab": "lda"},
+    "lda_contour_linewidth": {"label": "Contour line width (pt)", "kind": "float", "tab": "lda"},
     # Figure layout margins are internal layout parameters, skipped from the GUI panel.
     "panel_left": {"skip": True},
     "panel_right": {"skip": True},
@@ -615,7 +717,7 @@ def _kind_of(annotation: Any) -> dict[str, Any]:
     convention, not two.
     """
     text = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
-    for enum_cls in (ModelType, IRFMode, Regularisation):
+    for enum_cls in (ModelType, IRFMode, Regularisation, LDARegulariser):
         if enum_cls.__name__ in text:
             return {"kind": "choice", "choices": [str(m) for m in enum_cls]}
     if "bool" in text:
@@ -646,9 +748,13 @@ def _coerce_field(annotation: Any, value: Any) -> Any:
     if "ModelType" in text and not isinstance(value, ModelType):
         return ModelType(value)
     if "IRFMode" in text and not isinstance(value, IRFMode):
+        if isinstance(value, str) and value.strip().lower() == "clip":
+            return IRFMode.NONE
         return IRFMode(value)
     if "Regularisation" in text and not isinstance(value, Regularisation):
         return Regularisation(value)
+    if "LDARegulariser" in text and not isinstance(value, LDARegulariser):
+        return LDARegulariser(value)
     if "Path" in text and not isinstance(value, Path):
         return Path(value)
     if "bool" in text and not isinstance(value, bool):

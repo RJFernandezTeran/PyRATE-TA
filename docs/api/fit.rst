@@ -40,3 +40,10 @@ Lifetime Density Analysis (``pyrate_ta.fit.lda``)
 .. automodule:: pyrate_ta.fit.lda
    :members:
    :show-inheritance:
+
+Maximum-Entropy LDA (``pyrate_ta.fit.maxent``)
+----------------------------------------------
+
+.. automodule:: pyrate_ta.fit.maxent
+   :members:
+   :show-inheritance:

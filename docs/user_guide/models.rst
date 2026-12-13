@@ -142,5 +142,5 @@ evaluates the analytical Exponentially Modified Gaussian (EMG):
    = \tfrac{1}{2}\exp\!\left(\frac{\sigma^{2}}{2\tau^{2}} - \frac{t-t_0}{\tau}\right)
    \operatorname{erfc}\!\left(\frac{1}{\sqrt{2}}\left(\frac{\sigma}{\tau} - \frac{t-t_0}{\sigma}\right)\right)
 
-The three IRF handling modes are ``None`` (no IRF), ``Gaussian`` (analytical EMG), and ``Clip``
-(drop delays below ``t_min``).
+The two IRF handling modes are ``None`` (no IRF) and ``Gaussian`` (analytical EMG).
+To exclude early delays altogether, set ``time_limits`` or ``delay_range``.

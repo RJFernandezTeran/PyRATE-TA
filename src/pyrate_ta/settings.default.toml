@@ -33,9 +33,6 @@ xtol = 1e-08
 # Hard cap on optimiser iterations; exceeding it is a non-convergence.
 max_iterations = 2000
 
-# Solve the linear amplitudes by least squares at each step (variable projection).
-variable_projection = true
-
 # Weight residuals by the per-point noise when available (.pdatn or single scans).
 use_noise_weights = false
 
@@ -49,34 +46,84 @@ degeneracy_warn_ratio = 1.2
 # 3. Instrument Response (IRF)
 # -----------------------------------------------------------------------------
 [irf]
-# How instrument response is handled: "None", "Gaussian", or "Clip".
+# How instrument response is handled: "None" or "Gaussian".
 irf_mode = "Gaussian"
 
 # Fixed IRF FWHM in dataset time unit; empty string fits it as a parameter.
 irf_fwhm = ""
 
-# Delays below this are dropped when irf_mode is "Clip" (dataset time unit).
-t_min = ""
-
 # -----------------------------------------------------------------------------
 # 4. Lifetime Density Analysis (LDA)
 # -----------------------------------------------------------------------------
 [lda]
-# Points on the log-spaced lifetime grid.
-lda_n_lifetimes = 100
+# Density (points per decade) on the log-spaced lifetime grid (grid size follows from the lifetime range).
+lda_points_per_decade = 20
 
 # Grid limits in dataset time unit; empty spans the measured window.
 lda_tau_min = ""
 lda_tau_max = ""
 
-# How Tikhonov regularisation strength is chosen: "L-curve", "GCV", or "Fixed".
+# Regulariser: "Tikhonov" (linear penalty) or "MaxEnt" (sign-unrestricted maximum entropy).
+lda_regulariser = "Tikhonov"
+
+# How the regularisation strength is chosen: "L-curve", "GCV", "Fixed",
+# "Bayesian" (MaxEnt only; Tikhonov falls back to L-curve), or "Discrepancy" (chi2 = N).
 lda_regularisation = "L-curve"
 
-# Strength used when lda_regularisation is "Fixed".
+# Tikhonov strength used when lda_regularisation is "Fixed".
 lda_alpha = 0.001
 
-# Constrain the amplitude distribution to be non-negative.
+# MaxEnt strength lambda used when lda_regularisation is "Fixed".
+lda_lambda = 100.0
+
+# MaxEnt nonlinearity enhancement factor (prior = M0 * 10^-NEF): 0 broad, 2-5 narrow bands.
+lda_nef = 2.0
+
+# MaxEnt with Bayesian strength only: average maps over the lambda posterior (Bryan 1990).
+lda_maxent_average = false
+
+# MaxEnt prior normalisation: "per_point" (M0 * 10^-NEF / Nk, grid-invariant) or "per_probe".
+lda_maxent_prior = "per_point"
+
+# Constrain the amplitude distribution to be non-negative. Off by default: a transient
+# spectrum legitimately has both signs.
 lda_non_negative = false
+
+# Include a non-decaying constant offset (tau = inf) in LDA.
+lda_constant_offset = false
+
+# Regularise the constant offset inside S1 / ridge instead of projecting it out unpenalised.
+lda_penalise_offset = false
+
+# Plot RMS dynamical content D_RMS(tau) = sqrt(mean(S^2)) in the 2D LDA map side panel.
+lda_dynamical_content = true
+
+# Invert plotted LDA amplitude sign (-S) on maps, slices, and offset plots.
+lda_invert_sign = false
+
+# Crop plotted lifetime (tau) axis to the positive fitted delay window.
+lda_crop_tau = false
+
+# Colourmap used for 2D LDA maps (e.g. DkRd/Wh/DkBu, Rd/Wh/Bu v2, vik, berlin).
+lda_cmap = "DkRd/Wh/DkBu"
+
+# Number of symmetric contour bands in the 2D LDA map.
+lda_n_contours = 40
+
+# Number of central zero-crossing contour bands rendered white.
+lda_white_levels = 2
+
+# Overlay contour lines on top of the filled 2D LDA map.
+lda_contour_lines = true
+
+# Draw a contour line every N levels counting outward from zero.
+lda_contour_skip = 2
+
+# Matplotlib colour for 2D LDA contour lines (e.g. k, #222222).
+lda_contour_color = "k"
+
+# Line width (pt) for 2D LDA contour lines.
+lda_contour_linewidth = 0.5
 
 # -----------------------------------------------------------------------------
 # 5. Overlay Style & Embedded Panels
@@ -152,3 +199,6 @@ autosave_session = false
 [paths]
 # Default directory for file dialogs; empty string uses current / home folder.
 default_datadir = ""
+
+# Directory for saved custom target-analysis schemes (.txt); empty uses ~/.config/pyrate_ta/schemes.
+schemes_dir = ""

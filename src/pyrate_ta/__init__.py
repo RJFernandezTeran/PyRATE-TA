@@ -40,6 +40,7 @@ _EXPORTS: dict[str, str] = {
     # settings
     "IRFMode": ".settings",
     "Regularisation": ".settings",
+    "LDARegulariser": ".settings",
     "ensure_settings_file": ".settings",
     "settings_path": ".settings",
     "ModelType": ".settings",
@@ -210,6 +211,7 @@ if TYPE_CHECKING:  # keeps type checkers and IDE completion fully informed
     from .results import GlobalFit, KineticFit, TargetFit
     from .settings import (
         IRFMode,
+        LDARegulariser,
         ModelType,
         Regularisation,
         Settings,
@@ -250,6 +252,7 @@ __all__ = [
     "Settings",
     "IRFMode",
     "Regularisation",
+    "LDARegulariser",
     "ModelType",
     "ensure_settings_file",
     "settings_path",

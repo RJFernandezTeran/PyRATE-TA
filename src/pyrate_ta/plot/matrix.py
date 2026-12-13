@@ -47,22 +47,50 @@ def as_dataset(t, probe, M, dataset=None):
     )
 
 
+def fitted_matrix(result) -> np.ndarray | None:
+    """Return the 2D fitted surface ``(Nd, Np)`` for a FitResult or LDAResult."""
+    if result is None:
+        return None
+    d_fit = getattr(result, "D_fit", None)
+    if d_fit is not None:
+        return np.asarray(d_fit, dtype=float)
+    c_mat = getattr(result, "C", None)
+    s_mat = getattr(result, "S", None)
+    if c_mat is not None and s_mat is not None:
+        return np.asarray(c_mat @ s_mat.T, dtype=float)
+    return None
+
+
+def residual_matrix(result) -> np.ndarray | None:
+    """Return the 2D residual surface ``(Nd, Np)`` for a FitResult or LDAResult."""
+    if result is None:
+        return None
+    for attr in ("R", "residuals"):
+        mat = getattr(result, attr, None)
+        if mat is not None:
+            return np.asarray(mat, dtype=float)
+    return None
+
+
 def as_fit_dataset(fit, dataset=None):
     """The fitted surface as a :class:`pymorgan.Dataset1D`, on the *fit's* axes.
 
-    A fit restricted to part of the spectral range returns spectra on that
-    window only, while the dataset still carries the full probe axis. Handing
-    the full axis to a plotter that expects one point per row of ``S`` is a
-    size mismatch at best and a mislabelled spectrum at worst, so anything that
-    draws a fit gets this wrapper instead of the original dataset.
+    Supports both global :class:`~pyrate_ta.results.FitResult` objects
+    (via ``C @ S.T``) and :class:`~pyrate_ta.results.LDAResult` objects
+    (via ``D_fit``). A fit restricted to part of the spectral range returns
+    spectra on that window only, while the dataset still carries the full
+    probe axis.
 
     The units, source and data type come from the dataset, so the axes still
     read like the data's.
     """
-    probe = fit.probe
+    probe = getattr(fit, "probe", None)
     if probe is None and dataset is not None:
         probe = dataset.probe
-    return as_dataset(fit.t, probe, fit.C @ fit.S.T, dataset)
+    mat = fitted_matrix(fit)
+    if mat is None:
+        raise ValueError("Fit result has neither D_fit nor (C, S) matrices")
+    return as_dataset(fit.t, probe, mat, dataset)
 
 
 def plot_matrix(t, probe, M, ax=None, *, title=None, dataset=None, **contour_kwargs):
@@ -187,7 +215,9 @@ def plot_data_fit_residuals(
 
     # 3. Draw Fit panel (SAME Z contour scale as Data)
     probe_fit = fit.probe if getattr(fit, "probe", None) is not None else dataset.probe
-    M_fit = fit.C @ fit.S.T
+    M_fit = fitted_matrix(fit)
+    if M_fit is None:
+        raise ValueError("Fit result does not contain a fitted surface")
     fit_ds = as_dataset(fit.t, probe_fit, M_fit, dataset)
     fit_ds.plot_contour(ax=ax_fit, **data_kwargs)
     ax_fit.set_title("(b) Fit", fontweight="bold")
@@ -196,7 +226,9 @@ def plot_data_fit_residuals(
 
     # 4. Draw Residuals panel (10x zoomed Z contour scale)
     res_kwargs = {**contour_kwargs, "Zmin": zmin_res, "Zmax": zmax_res}
-    res_matrix = np.asarray(fit.R, dtype=float)
+    res_matrix = residual_matrix(fit)
+    if res_matrix is None:
+        raise ValueError("Fit result does not contain residuals")
     res_ds = as_dataset(fit.t, probe_fit, res_matrix, dataset)
     res_ds.plot_contour(ax=ax_res, **res_kwargs)
     res_label = f"(c) Residuals ({int(zscale_factor)}x)" if zscale_factor != 1.0 else "(c) Residuals"

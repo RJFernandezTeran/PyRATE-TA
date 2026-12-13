@@ -123,24 +123,35 @@ bottom panel organises the parameters into three side-by-side groups mapping
 directly to the keyword arguments of \code{solve\_lda}:
 
 \begin{description}
-  \item[Regularisation \& Solver] Penalty type (\code{ridge} / \code{d1} / \code{d2}),
-    the alpha selection method (\code{lcurve} / \code{gcv} / \code{morozov} / \code{fixed}),
-    and the explicit $\alpha$ value when \emph{fixed} is selected.
-  \item[Lifetime Grid \& Options] Number of log-spaced lifetime points, the
-    $[\tau_\text{min},\,\tau_\text{max}]$ range (auto-filled from the delay axis),
-    SVD rank pre-filtering ($k$), non-negative constraint, coherent-artefact
-    suppression, and bootstrap iterations.
-  \item[Actions \& Diagnostics] \emph{Run LDA} button (executes \code{solve\_lda}
-    and populates the lifetime-density map and detected peaks table), diagnostic
-    view toggles, and \emph{Export map\ldots} to save the result as a \code{.pdat}
-    file for further plotting in PyMORGAN.
+  \item[Grid \& Regularisation] Lifetime grid density (points per decade) and range
+    $[\tau_\text{min},\,\tau_\text{max}]$, regulariser (\emph{Tikhonov} or
+    \emph{Max.\ entropy (signed)}), MaxEnt \code{NEF} prior factor, strength
+    selection method (L-curve / GCV / Morozov / Manual $\alpha$ for Tikhonov;
+    $\chi^2 = N$ / Bayesian / L-curve / GCV / Manual $\lambda$ for MaxEnt),
+    explicit strength value, and \emph{Average over $\lambda$ posterior}
+    (Bayesian MaxEnt only).
+  \item[Solver Options] SVD rank pre-filtering ($k$), bootstrap iterations,
+    coherent-artefact suppression, non-negative constraint (Tikhonov only),
+    constant offset $a_0(\lambda)$ ($\tau = \infty$) with optional regularisation,
+    and \emph{Restrict fit to display limits}.
+  \item[LDA Control \& Plots] Explorer view switcher (\emph{Data} / \emph{Fit}
+    / \emph{Residuals}), \emph{Run LDA} and \emph{Citations\ldots} buttons,
+    diagnostic figures (2D map, 1D slice, L-curve / MaxEnt evidence, constant
+    offset $a_0(\lambda)$, 3-column Data+Fit+Res comparison), \emph{Save PDAT\ldots},
+    \emph{Save session\ldots}, \emph{Load session\ldots} (reopens a saved
+    \code{.prlda} session without needing a dataset loaded),
+    \emph{Export results\ldots}, and map display toggles (peak centroids, RMS
+    dynamical content $D_{\mathrm{RMS}}(\tau)$, sign inversion $-S$, and $\tau$
+    axis cropping).
 \end{description}
 
-After a successful run the tab shows: the integrated amplitude spectrum
-$A(\tau) = \sum_p |S_{p}(\tau)|$, the L-curve or GCV score plot (for diagnosing
-the alpha choice), and a 2D heatmap $S(\tau,\lambda)$. Detected peaks are
-listed in a table with their centroid lifetimes. The result can be exported to a
-\code{.pdat} file with \emph{Export map\ldots} for further plotting in PyMORGAN.
+After a successful run the tab renders the PyMORGAN-styled 2D heatmap
+$S(\tau,\lambda)$ alongside its RMS dynamical content profile
+$D_{\mathrm{RMS}}(\tau) = \sqrt{\frac{1}{N_p}\sum_p S_p(\tau)^2}$ (or mean
+magnitude) and the L-curve / MaxEnt evidence plot, while the main Explorer panel
+supports switching between \emph{Data}, \emph{Fit}, and \emph{Residuals}. The
+map can be exported directly to PyMORGAN's \code{.pdat} format or via
+\emph{Export results\ldots} for standalone plotting.
 
 \subsection{Reading a fit}
 

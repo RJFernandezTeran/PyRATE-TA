@@ -39,6 +39,10 @@ Session, Tabular Export & Reference I/O (``pyrate_ta.io``)
    :members:
    :show-inheritance:
 
+.. automodule:: pyrate_ta.io.lda_session
+   :members:
+   :show-inheritance:
+
 .. automodule:: pyrate_ta.io.reference
    :members:
    :show-inheritance:

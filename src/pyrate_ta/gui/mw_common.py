@@ -67,12 +67,16 @@ _DATASET_ENABLED_WIDGETS = [
     "ShowSchemeButton",
     "LDAGroup",
     "LDASolverGroup",
-    "LDAPlotsGroup",
     "RunLDAButton",
     "LDACitationsButton",
     "LDAPeaksCheckBox",
     "LDADynamicalContentCheckBox",
+    "LDAConstantOffsetCheckBox",
+    "LDAPenaliseOffsetCheckBox",
     "LDARestrictFitCheckBox",
+    "LDAShowDataButton",
+    "LDAInvertSignCheckBox",
+    "LDACropTauCheckBox",
     "PlotSteadyStateCheckBox",
     "PP_IncludeSS_CheckBox",
     "PP_LoadSSabs_btn",
@@ -101,12 +105,18 @@ _FIT_ONLY_WIDGETS = [
     "actionExportFitZip",
 ]
 
-# Enabled only once there is an LDA result: they plot or export the solved map.
+# Enabled only once there is an LDA result (run, or reopened from a .prlda session -- no dataset needed): they plot or export the solved map.
 _LDA_ONLY_WIDGETS = [
+    "LDAShowFitButton",
+    "LDAShowResidualsButton",
     "PlotLDAMapButton",
     "PlotLCurveButton",
     "PlotLDASliceButton",
+    "PlotLDAOffsetButton",
+    "PlotLDATrioButton",
     "SaveLDAMapPDATButton",
+    "SaveLDASessionButton",
+    "ExportLDAResultsButton",
 ]
 
 # Buttons whose feature is not implemented yet: disabled, with the reason in the
@@ -182,25 +192,40 @@ _TOOLTIPS = {
     "PP_SavetracesSwitch": "Save extracted cut traces to disk as text/data files",
     "PC_restore": "Restore the default axis limits and colour scale",
     "RunLDAButton": "Solve Lifetime Density Analysis across the grid",
+    "LDAShowDataButton": "Show experimental dataset contour in main explorer",
+    "LDAShowFitButton": "Show reconstructed LDA fit surface in main explorer",
+    "LDAShowResidualsButton": "Show LDA residual matrix in main explorer",
     "PlotLDAMapButton": "Open 2D contour map of lifetime distribution S(tau, lambda)",
     "PlotLCurveButton": "Open L-Curve plot with optimal corner alpha selection",
     "PlotLDASliceButton": "Plot 1D slice of lifetime distribution S(tau) at selected probe wavelength",
+    "PlotLDAOffsetButton": "Plot fitted constant offset spectrum a0(lambda) (tau = inf)",
+    "PlotLDATrioButton": "Open 3-column Data, Fit and Residuals contour comparison for LDA",
     "SaveLDAMapPDATButton": "Save fitted 2D lifetime density map S(tau, lambda) as a PyMORGAN PDAT dataset file",
-    "LDANtSpinBox": "Number of logarithmically spaced lifetime grid points (default 100)",
+    "SaveLDASessionButton": "Save the LDA result (map, scan, settings and provenance) as a .prlda session file",
+    "LoadLDASessionButton": "Reopen a saved .prlda LDA session; all plots and exports work on it",
+    "ExportLDAResultsButton": "Export map (PDAT), lifetime profile and regularisation scan (CSV), a summary report and the session",
+    "LDAPointsPerDecadeSpinBox": "Points per decade on the logarithmic lifetime grid (default 20); grid size follows from the τ range",
     "LDAPenaltyCombo": "Regularisation penalty method: 2nd derivative D2 (smoothness), 1st derivative D1, or Ridge (L=I)",
-    "LDAAlphaCombo": "Selection method for regularisation parameter alpha (L-Curve Corner, GCV Minimum, Morozov, or Manual)",
+    "LDAAlphaCombo": "Selection method for the regularisation strength. Tikhonov (alpha): L-Curve Corner, GCV Minimum, Morozov or Manual. Max. entropy (lambda): chi-squared = N (default), Bayesian, L-Curve Corner, GCV Minimum or Manual",
+    "LDARegulariserCombo": "Regulariser: Tikhonov (linear penalty) or sign-unrestricted maximum entropy with one regularisation strength shared by all probes",
+    "LDANEFDoubleSpinBox": "Nonlinearity enhancement factor of the MaxEnt prior M0 x 10^-NEF: 0 for broad lifetime distributions, 2-5 for narrow bands (needs a dense lifetime grid)",
+    "LDAAverageLambdaCheckBox": "MaxEnt with Bayesian strength only: average the lifetime maps over the posterior of lambda (Bryan 1990) instead of using its mode",
     "LDAAlphaValueDoubleSpinBox": "Manual regularisation parameter alpha value (used when Alpha method is Manual)",
     "LDATauMinDoubleSpinBox": "Minimum lifetime in grid (in dataset time units, 0 / auto: min(t)/2)",
     "LDATauMaxDoubleSpinBox": "Maximum lifetime in grid (in dataset time units, 0 / auto: 5*max(t))",
     "LDACoherentArtifactCheckBox": "Include IRF Gaussian and its first two derivatives at t0 to absorb cross-phase modulation / solvent artefact",
     "LDASVDFilterSpinBox": "Pre-filter raw dataset using top K SVD singular components to suppress probe noise (0 = Off)",
     "LDANonNegativeCheckBox": "Enforce non-negative amplitudes S >= 0 via regularised Non-Negative Least Squares (NNLS)",
+    "LDAConstantOffsetCheckBox": "Include a non-decaying constant offset spectrum a0(lambda) (tau = inf)",
+    "LDAPenaliseOffsetCheckBox": "Regularise the constant offset spectrum a0(lambda) instead of solving it unpenalised",
     "LDABootstrapSpinBox": "Number of Monte Carlo bootstrap iterations for confidence intervals on integrated dynamics A(tau) (0 = Off)",
     "LDAPeaksCheckBox": "Automatically locate and annotate major lifetime peak centroids",
     "LDADynamicalContentCheckBox": (
-        "Plot dynamical content D(tau) = sqrt(int S^2 dlambda) instead of absolute "
-        "integral A(tau) = int |S| dlambda in the 2D map side panel"
+        "Plot RMS dynamical content D_RMS(tau) = sqrt(<S^2>_lambda) instead of "
+        "mean absolute magnitude <|S|>_lambda in the 2D map side panel"
     ),
+    "LDAInvertSignCheckBox": "Flip the colour sign convention of the 2D lifetime density map (-S)",
+    "LDACropTauCheckBox": "Crop the plotted tau axis to the fitted delay span [min(t), max(t)]",
     "LDARestrictFitCheckBox": "Fit only the delay/probe window currently displayed",
     "LDACitationsButton": "Show literature citations for the selected LDA algorithms",
     "GSBRecoveryCheckBox": "Overlay ground-state bleach recovery spectrum (-1 * GS) on species spectra",
@@ -397,6 +422,36 @@ _PALETTES: dict[str, tuple[str, ...]] = {
         "#64748b",
         "#475569",
     ),
+    "lda_run": (
+        "#2563eb",
+        "#ffffff",
+        "#1d4ed8",
+        "#1d4ed8",
+        "#1d4ed8",
+        "#ffffff",
+        "#60a5fa",
+        "#2563eb",
+    ),
+    "io_save": (
+        "#ecfeff",
+        "#155e75",
+        "#a5f3fc",
+        "#cffafe",
+        "#16303c",
+        "#99d5e3",
+        "#2d6a7f",
+        "#1d4352",
+    ),
+    "dull": (
+        "#eceef0",
+        "#52525b",
+        "#cfd4d9",
+        "#dfe3e6",
+        "#27272a",
+        "#a1a1aa",
+        "#3f3f46",
+        "#323238",
+    ),
 }
 
 # Which palette each button uses. Anything unmapped falls back to "neutral".
@@ -441,13 +496,21 @@ _BUTTON_PALETTES: dict[str, str] = {
     "PP_ClearSSbutton": "remove",
     "PP_LoadSSabs_btn": "ss_abs",
     "PP_LoadSSem_btn": "ss_em",
-    # LDA tab buttons: primary CTA in royal blue, secondary plot/export buttons neutral.
-    "RunLDAButton": "fit",
-    "PlotLDAMapButton": "neutral",
-    "PlotLCurveButton": "neutral",
-    "PlotLDASliceButton": "neutral",
-    "SaveLDAMapPDATButton": "neutral",
-    "LDACitationsButton": "neutral",
+    # LDA tab buttons: prominent primary CTA, colour-coded plots/I/O, dull utilities.
+    "LDAShowDataButton": "fit",
+    "LDAShowFitButton": "fit",
+    "LDAShowResidualsButton": "fit",
+    "RunLDAButton": "lda_run",
+    "PlotLDAMapButton": "contour",
+    "PlotLCurveButton": "model_parallel",
+    "PlotLDASliceButton": "kinetics",
+    "PlotLDAOffsetButton": "spectra",
+    "PlotLDATrioButton": "preview",
+    "SaveLDAMapPDATButton": "io_save",
+    "SaveLDASessionButton": "io_save",
+    "LoadLDASessionButton": "load",
+    "ExportLDAResultsButton": "io_save",
+    "LDACitationsButton": "dull",
 }
 
 # The primary action buttons are set one step larger.

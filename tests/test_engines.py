@@ -333,15 +333,18 @@ def test_settings_round_trip_through_a_sectioned_file(tmp_path):
     try:
         target = tmp_path / "settings.toml"
         pr.set_settings(Settings())
-        pr.update_settings(lda_n_lifetimes=42, gui_theme="Fusion Dark", table_default_ub=math.inf)
+        pr.update_settings(lda_points_per_decade=42, gui_theme="Fusion Dark", table_default_ub=math.inf)
         save_settings(target)
 
         text = target.read_text(encoding="utf-8")
         assert "[fit]" in text and "[solver]" in text and "[lda]" in text and "[gui]" in text
-        assert "# Points on the log-spaced lifetime grid." in text  # comments are written
+        assert (
+            "# Density (points per decade) on the log-spaced lifetime grid "
+            "(grid size follows from the lifetime range)." in text
+        )  # comments are written
 
         loaded = load_settings(target)
-        assert loaded.lda_n_lifetimes == 42
+        assert loaded.lda_points_per_decade == 42
         assert loaded.gui_theme == "Fusion Dark"
         assert math.isinf(loaded.table_default_ub)
         assert loaded.irf_fwhm is None  # an empty value reads back as None

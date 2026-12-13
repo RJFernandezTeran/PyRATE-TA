@@ -70,11 +70,16 @@ on this side.
   modulation and Raman signals are absorbed by their own amplitudes instead of
   distorting the shortest lifetime.
 - **Lifetime density analysis (LDA)** — a dense regularised grid of fixed
-  lifetimes with Tikhonov / first- or second-difference penalties. Automatic
-  alpha selection by L-curve corner detection, GCV or the Morozov discrepancy
-  principle. Optional non-negative constraint (NNLS), SVD pre-filtering, Monte
-  Carlo bootstrap errors, and automatic peak centroid detection. Exports the 2D
-  map to PDAT format.
+  lifetimes with either Tikhonov / first- or second-difference penalties or a
+  sign-unrestricted **maximum-entropy (MaxEnt)** regulariser (Hobson–Lasenby
+  entropy with one regularisation strength λ shared across all probes, after
+  Lórenz-Fonfría & Kandori, and a tuneable NEF prior). Automatic strength
+  selection by Bayesian posterior mode (MaxEnt default), L-curve corner detection,
+  GCV or the χ² = N / Morozov discrepancy principle, plus optional posterior
+  averaging over λ. Optional non-negative constraint (NNLS for Tikhonov), SVD
+  pre-filtering, posterior and Monte Carlo bootstrap error bands, automatic peak
+  centroid detection, `.prlda` session files and full export bundles (PDAT map,
+  profile & scan CSVs, summary report).
 - **Ground-state bleach / absolute spectra** — convert difference species
   spectra to absolute absorption spectra by adding back a scaled ground-state
   spectrum. The maximum physically allowable scale factor is computed
@@ -210,7 +215,12 @@ fit_t = pr.fit_target(data, scheme="A_eq_B_to_C", taus=[2.0, 5.0, 20.0, 200.0])
 
 # --- Lifetime density analysis ---
 from pyrate_ta.fit.lda import solve_lda
-lda = solve_lda(data, n_taus=100, alpha="auto", non_negative=True)
+from pyrate_ta.io import export_lda_results, save_lda
+
+lda = solve_lda(data, points_per_decade=20, alpha="auto", non_negative=True)
+lda_me = solve_lda(data, regulariser="maxent")  # signed MaxEnt, Bayesian lambda
+save_lda("run_LDA.prlda", lda_me)
+export_lda_results(lda_me, "out")
 
 # --- Plot the species spectra: PyMORGAN ---
 data.plot_species_spectra(*fit.as_species_args())
@@ -234,12 +244,12 @@ count, IRF handling); everything about how the figures *look* comes from
 ```
 src/pyrate_ta/
   models/        kinetic models: parallel · sequential · target (K-matrix) · irf · schemes · scheme_text
-  fit/           solvers & engines: driver · engines · varpro · cost · lda (lifetime density)
+  fit/           solvers & engines: driver · engines · varpro · cost · lda · maxent (MaxEnt LDA)
                                     groundstate (absolute spectra) · constrained · prepare
   results/       KineticFit · GlobalFit · TargetFit · LDAResult · serialisation
   plot/          analysis-only views: concentrations · scheme · matrix · monitor
                                       traces (kinetics + residuals) · lda · style
-  io/            session (.prfit), tabular/surface/.zip exports (export.py), reference spectra
+  io/            sessions (.prfit, .prlda), tabular/surface/.zip exports (export.py, lda_session.py), reference spectra
   gui/           PyQt6 application (pyrate-ta-gui)
     main_window.py / .ui   window assembly, wiring, menus (layout lives in the .ui)
     settings_app.py        standalone analysis-settings editor (pyrate-ta-settings)
@@ -253,9 +263,9 @@ src/pyrate_ta/
   cite.py                academic citation registry and logger (pyrate-ta-cite)
   helpers.py             shared numerical and plotting helpers
   log.py                 logger factory and console configuration
-examples/        runnable example scripts (quick_fit.py, lda_fit.py)
+examples/        runnable example scripts (quick_fit.py, lda_fit.py, lda_maxent.py)
 tests/           pytest suite (headless matplotlib, offscreen Qt)
-scripts/         bump_version.py · run_checks.py · run_changed_tests.py
+scripts/         PyRATE-TA.bat · benchmark_lda.py · bump_version.py · run_checks.py · run_changed_tests.py
 docs/            LaTeX manual (main + boundary + models + fitting + gui + settings + extending + installation)
 ```
 
@@ -315,6 +325,64 @@ If you publish results obtained with PyRATE-TA, please cite:
    L-curve*, SIAM Review **1992**, 34, 561–580.
    [10.1137/1034115](https://doi.org/10.1137/1034115)
    — L-curve corner detection for LDA alpha selection.
+7. M. P. Hobson, A. N. Lasenby, *The entropic prior for distributions with
+   positive and negative values*, Mon. Not. R. Astron. Soc. **1998**, 298,
+   905–908.
+   [10.1046/j.1365-8711.1998.01707.x](https://doi.org/10.1046/j.1365-8711.1998.01707.x)
+   — sign-unrestricted entropy used for maximum-entropy LDA.
+8. V. A. Lórenz-Fonfría, H. Kandori, *Transformation of Time-Resolved Spectra
+   to Lifetime-Resolved Spectra by Maximum Entropy Inversion of the Laplace
+   Transform*, Appl. Spectrosc. **2006**, 60, 407–417.
+   [10.1366/000370206776593654](https://doi.org/10.1366/000370206776593654)
+   — multi-channel maximum-entropy inversion of the Laplace transform (M-MaxEnt-iLT).
+9. V. A. Lórenz-Fonfría, H. Kandori, *Practical Aspects of the Maximum Entropy
+   Inversion of the Laplace Transform for the Quantitative Analysis of
+   Multi-Exponential Data*, Appl. Spectrosc. **2007**, 61, 74–84.
+   [10.1366/000370207779701460](https://doi.org/10.1366/000370207779701460)
+   — entropy choice, regularisation-parameter selection and error estimates in
+   maximum-entropy LDA.
+10. R. K. Bryan, *Maximum entropy analysis of oversampled data problems*, Eur.
+    Biophys. J. **1990**, 18, 165–174.
+    [10.1007/BF02427376](https://doi.org/10.1007/BF02427376)
+    — singular-space linear algebra and Bayesian posterior for the
+    regularisation parameter in maximum-entropy LDA.
+11. J. Langowski, R. Bryan, *Maximum Entropy Analysis of Photon Correlation
+    Spectroscopy Data Using a Bayesian Estimate for the Regularization
+    Parameter*, Macromolecules **1991**, 24, 6346–6348.
+    [10.1021/ma00023a045](https://doi.org/10.1021/ma00023a045)
+    — Bayesian estimate of the regularisation parameter and posterior covariance.
+12. P. J. Steinbach, R. Ionescu, C. R. Matthews, *Analysis of Kinetics Using a
+    Hybrid Maximum-Entropy/Nonlinear-Least-Squares Method: Application to
+    Protein Folding*, Biophys. J. **2002**, 82, 2244–2255.
+    [10.1016/S0006-3495(02)75570-7](https://doi.org/10.1016/S0006-3495(02)75570-7)
+    — hybrid maximum-entropy / nonlinear-least-squares kinetic inversion.
+13. V. A. Lorenz-Fonfria, H. Kandori, *Bayesian Maximum Entropy
+    (Two-Dimensional) Lifetime Distribution Reconstruction from Time-Resolved
+    Spectroscopic Data*, Appl. Spectrosc. **2007**, 61, 428–443.
+    [10.1366/000370207780466172](https://doi.org/10.1366/000370207780466172)
+    — peak-to-peak prior model scaling and two-dimensional MaxEnt LDA.
+14. J. Skilling, R. K. Bryan, *Maximum entropy image reconstruction: general
+    algorithm*, Mon. Not. R. Astron. Soc. **1984**, 211, 111–124.
+    [10.1093/mnras/211.1.111](https://doi.org/10.1093/mnras/211.1.111)
+    — Skilling–Bryan subspace MaxEnt optimisation and $\chi^2 = N$ criterion.
+15. A. T. N. Kumar, L. Zhu, J. F. Christian, A. A. Demidov, P. M. Champion,
+    *On the Rate Distribution Analysis of Kinetic Data Using the Maximum Entropy
+    Method: Applications to Myoglobin Relaxation on the Nanosecond and Femtosecond
+    Timescales*, J. Phys. Chem. B **2001**, 105, 7847–7856.
+    [10.1021/jp0101209](https://doi.org/10.1021/jp0101209)
+    — signed rate-distribution inversion in transient absorption spectroscopy.
+16. B. Buchli et al., *Kinetic response of a photoperturbed allosteric protein*,
+    Proc. Natl. Acad. Sci. U.S.A. **2013**, 110, 11725–11730.
+    [10.1073/pnas.1306323110](https://doi.org/10.1073/pnas.1306323110)
+    — timescale-spectrum dynamical content metric.
+17. G. Stock, P. Hamm, *A non-equilibrium approach to allosteric communication*,
+    Phil. Trans. R. Soc. B **2018**, 373, 20170187.
+    [10.1098/rstb.2017.0187](https://doi.org/10.1098/rstb.2017.0187)
+    — RMS dynamical content profile $D_{\mathrm{RMS}}(\tau)$.
+18. M. Gavish, D. L. Donoho, *The Optimal Hard Threshold for Singular Values is
+    $4/\sqrt{3}$*, IEEE Trans. Inform. Theory **2014**, 60, 5040–5053.
+    [10.1109/TIT.2014.2323359](https://doi.org/10.1109/TIT.2014.2323359)
+    — Marchenko–Pastur singular-value noise-floor estimator in LDA.
 
 The list is printed by `pyrate-ta-cite` and logged when the GUI starts. Routines
 that implement a published method also log their own reference when they run,

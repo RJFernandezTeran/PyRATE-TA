@@ -66,6 +66,15 @@ def test_ui_file_exists_and_parses():
         "PP_InteractivemodeSwitch",
         "LDADynamicalContentCheckBox",
         "LDARestrictFitCheckBox",
+        "LDAConstantOffsetCheckBox",
+        "LDAPenaliseOffsetCheckBox",
+        "LDAShowDataButton",
+        "LDAShowFitButton",
+        "LDAShowResidualsButton",
+        "PlotLDAOffsetButton",
+        "PlotLDATrioButton",
+        "LDAInvertSignCheckBox",
+        "LDACropTauCheckBox",
         "actionOpen",
         "actionAbout",
     ],
@@ -1008,8 +1017,17 @@ def test_lda_manual_alpha_spinbox_toggles_and_post_lda_buttons_gated(tmp_path):
         for wname in _LDA_ONLY_WIDGETS:
             assert getattr(win, wname).isEnabled() is False
 
-        # Enabling post-LDA widgets activates all 4 buttons
+        # When LDA result lacks D_fit/offset_spectrum, offset & fit-surface controls remain gated
         win.lda_result = object()
+        win._set_lda_widgets_enabled(True)
+        assert win.PlotLDAMapButton.isEnabled() is True
+        assert win.PlotLDAOffsetButton.isEnabled() is False
+        assert win.LDAShowFitButton.isEnabled() is False
+
+        # Full LDAResult-like object activates all post-LDA buttons
+        from types import SimpleNamespace
+
+        win.lda_result = SimpleNamespace(D_fit=np.zeros((2, 2)), offset_spectrum=np.zeros(2))
         win._set_lda_widgets_enabled(True)
         for wname in _LDA_ONLY_WIDGETS:
             assert getattr(win, wname).isEnabled() is True
@@ -1218,3 +1236,247 @@ def test_export_buttons_layout_and_gui_workflow(tmp_path, ui_names):
         app.processEvents()
         win.close()
         app.processEvents()
+
+
+def test_lda_regulariser_switch_and_maxent_run(tmp_path, monkeypatch):
+    """The Regulariser combo swaps the strength methods, gates the Tikhonov-only controls and runs MaxEnt."""
+    _require_qt()
+    import numpy as np
+    import pymorgan as pm
+    from PyQt6.QtWidgets import QApplication
+
+    from pyrate_ta.gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    rng = np.random.default_rng(0)
+    t = np.geomspace(0.05, 25.0, 40)
+    ch = np.linspace(500.0, 600.0, 20)
+    band = lambda c: np.exp(-((ch - c) ** 2) / (2 * 12.0**2))  # noqa: E731
+    z = np.outer(np.exp(-t / 1.0), band(530) - band(570)) + np.outer(np.exp(-t / 6.0), band(530) + band(570))
+    z = z + rng.normal(0, 1e-3 * np.abs(z).max(), z.shape)
+    ds = pm.Dataset1D(z[:, :, None], t, ch, {"unitsT_ltx": "ps", "unitsL_ltx": "nm"})
+    pdat_file = tmp_path / "lda_maxent.pdat"
+    pm.export_pdat(ds, pdat_file)
+
+    win = MainWindow()
+    try:
+        win.load_path(str(pdat_file))
+        app.processEvents()
+        tik_items = [win.LDAAlphaCombo.itemText(i) for i in range(win.LDAAlphaCombo.count())]
+        assert win.LDARegulariserCombo.currentIndex() == 0
+        assert win.LDAPointsPerDecadeSpinBox.value() == 20
+        assert win.LDAPenaltyCombo.isEnabled() and not win.LDANEFDoubleSpinBox.isEnabled()
+        assert not win.LDAAverageLambdaCheckBox.isEnabled()
+
+        win.LDARegulariserCombo.setCurrentIndex(1)
+        app.processEvents()
+        items = [win.LDAAlphaCombo.itemText(i) for i in range(win.LDAAlphaCombo.count())]
+        assert items[0].startswith("\u03c7\u00b2") and len(items) == 5
+        assert not win.LDAPenaltyCombo.isEnabled() and not win.LDANonNegativeCheckBox.isEnabled()
+        assert win.LDANEFDoubleSpinBox.isEnabled()
+        assert not win.LDAAverageLambdaCheckBox.isEnabled()
+        assert win.LDAAlphaLabel.text().startswith("\u03bb")
+
+        monkeypatch.setattr(win, "popout_lda_map", lambda: None)
+        win.LDAPointsPerDecadeSpinBox.setValue(20)
+        win.run_lda_from_gui()
+        app.processEvents()
+        res = win.lda_result
+        assert res.regulariser == "maxent" and res.alpha_method == "chi2"
+        assert res.D_fit is not None and win.LDAShowFitButton.isEnabled()
+        assert res.nef == win.LDANEFDoubleSpinBox.value()
+        assert res.points_per_decade >= 20 - 1e-9
+
+        # Switching alpha method to Bayesian re-enables posterior averaging
+        for idx, text in enumerate(items):
+            if "bayes" in text.lower():
+                win.LDAAlphaCombo.setCurrentIndex(idx)
+                break
+        app.processEvents()
+        assert win.LDAAverageLambdaCheckBox.isEnabled()
+
+        win.LDARegulariserCombo.setCurrentIndex(0)  # and back
+        app.processEvents()
+        assert [win.LDAAlphaCombo.itemText(i) for i in range(win.LDAAlphaCombo.count())] == tik_items
+        assert win.LDAPenaltyCombo.isEnabled()
+    finally:
+        win.close()
+
+
+def test_lda_load_session_and_export_results(tmp_path, monkeypatch):
+    """Reopening a .prlda session populates the LDA tab and exporting writes the bundle."""
+    _require_qt()
+    import numpy as np
+    from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+    from pyrate_ta.fit.lda import solve_lda
+    from pyrate_ta.gui.main_window import MainWindow
+    from pyrate_ta.io.lda_session import save_lda
+
+    app = QApplication.instance() or QApplication([])
+    rng = np.random.default_rng(1)
+    t = np.geomspace(0.05, 25.0, 30)
+    ch = np.linspace(500.0, 600.0, 12)
+    band = lambda c: np.exp(-((ch - c) ** 2) / (2 * 15.0**2))  # noqa: E731
+    D = np.outer(np.exp(-t / 1.0), band(530) - band(570)) + np.outer(np.exp(-t / 6.0), band(540))
+    sigma = 1e-3 * np.abs(D).max()
+    Dn = D + rng.normal(0, sigma, D.shape)
+    res = solve_lda(
+        Dn,
+        t,
+        n_taus=30,
+        tau_range=(0.05, 50.0),
+        delay_range=(0.0, 100.0),
+        regulariser="maxent",
+        sigma=sigma,
+    )
+    session_path = save_lda(tmp_path / "saved_lda.prlda", res)
+
+    win = MainWindow()
+    try:
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(session_path), ""))
+        win.load_lda_session()
+        app.processEvents()
+        assert win.lda_result.regulariser == "maxent"
+        assert win.LDARegulariserCombo.currentIndex() == 1
+        assert win.SaveLDASessionButton.isEnabled()
+        assert win.ExportLDAResultsButton.isEnabled()
+
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **kw: str(out_dir))
+        monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+        win.export_lda_results()
+        app.processEvents()
+        assert list(out_dir.glob("*_LDA_summary_*.txt"))
+        assert list(out_dir.glob("*.prlda"))
+    finally:
+        win.close()
+
+
+def test_fit_limits_unchecked_bypasses_settings_time_limits(tmp_path):
+    _require_qt()
+    import numpy as np
+    import pymorgan as pm
+    from PyQt6.QtWidgets import QApplication
+
+    import pyrate_ta as pr
+    from pyrate_ta.gui.main_window import MainWindow
+    from pyrate_ta.settings import get_settings, set_settings
+
+    app = QApplication.instance() or QApplication([])
+    t = np.linspace(-2.0, 50.0, 60)
+    probe = np.linspace(500.0, 550.0, 6)
+    z = np.outer(np.exp(-np.clip(t, 0.0, None) / 5.0), np.ones(6))
+    ds = pm.Dataset1D(z[:, :, None], t, probe, {"unitsT_ltx": "ps", "unitsL_ltx": "nm"})
+    pdat_file = tmp_path / "full_span.pdat"
+    pm.export_pdat(ds, pdat_file)
+
+    prev = get_settings()
+    try:
+        set_settings(pr.Settings(time_limits=(1.0, 20.0)))
+        win = MainWindow()
+        try:
+            win.load_path(str(pdat_file))
+            win.FittingTabWidget.setCurrentIndex(1)
+            win.LDARestrictFitCheckBox.setChecked(False)
+            app.processEvents()
+            d_range, p_range = win.fit_limits()
+            assert d_range == pytest.approx((-2.0, 50.0))
+            assert p_range is None
+            assert win.describe_fit_limits() == "fitting the whole dataset"
+        finally:
+            win.close()
+    finally:
+        set_settings(prev)
+
+
+def test_explorer_routing_and_lda_settings_panel(tmp_path, monkeypatch):
+    _require_qt()
+    import numpy as np
+    import pymorgan as pm
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from pyrate_ta.gui.main_window import MainWindow
+    from pyrate_ta.gui.settings_panel import SettingsPanel
+
+    app = QApplication.instance() or QApplication([])
+    panel = SettingsPanel()
+    tab_names = [panel.tabText(i) for i in range(panel.count())]
+    assert "Lifetime density" in tab_names
+    panel.close()
+
+    t = np.geomspace(0.2, 40.0, 35)
+    probe = np.linspace(500.0, 560.0, 8)
+    z = np.outer(np.exp(-t / 4.0), np.sin(np.linspace(0.2, 2.5, 8)))
+    ds = pm.Dataset1D(z[:, :, None], t, probe, {"unitsT_ltx": "ps", "unitsL_ltx": "nm"})
+    pdat_file = tmp_path / "explorer_route.pdat"
+    pm.export_pdat(ds, pdat_file)
+
+    win = MainWindow()
+    try:
+        win.load_path(str(pdat_file))
+        win.FittingTabWidget.setCurrentIndex(1)
+        win.LDAConstantOffsetCheckBox.setChecked(True)
+        app.processEvents()
+
+        # Verify show_lda_citations() before running uses verified Matthews + DOIs
+        captured = []
+        monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, msg: captured.append(msg))
+        win.show_lda_citations()
+        assert captured and "Matthews, C. R." in captured[0]
+
+        monkeypatch.setattr(win, "popout_lda_map", lambda: None)
+        win.run_lda_from_gui()
+        app.processEvents()
+
+        assert win.PlotLDAOffsetButton.isEnabled() is True
+        win.LDAShowFitButton.setChecked(True)
+        app.processEvents()
+        assert win.current_view() == "fit"
+        assert "Fit" in win.axis("main").get_title()
+
+        win.LDAShowResidualsButton.setChecked(True)
+        app.processEvents()
+        assert win.current_view() == "residuals"
+        assert "Residuals" in win.axis("main").get_title()
+
+        # Switching back to Discrete Fitting follows ShowDataButton when no global fit exists
+        win.FittingTabWidget.setCurrentIndex(0)
+        app.processEvents()
+        assert win.current_view() == "data"
+    finally:
+        win.close()
+
+
+def test_lda_tab_layout_no_clipped_spinboxes_and_cta_width():
+    """Spinboxes have room for special values ('auto'/'Off') and Run LDA spans both columns."""
+    _require_qt()
+    from PyQt6.QtWidgets import QApplication
+
+    from pyrate_ta.gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        win.resize(1120, 900)
+        win.FittingTabWidget.setCurrentIndex(1)
+        win.show()
+        app.processEvents()
+
+        for name in (
+            "LDATauMinDoubleSpinBox",
+            "LDATauMaxDoubleSpinBox",
+            "LDASVDFilterSpinBox",
+            "LDABootstrapSpinBox",
+        ):
+            assert getattr(win, name).width() >= 95, (name, getattr(win, name).width())
+
+        assert win.RunLDAButton.width() > win.PlotLDAMapButton.width() * 1.5
+        artefact_text = win.LDACoherentArtifactCheckBox.text().lower()
+        assert "coh" in artefact_text and "artefact" in artefact_text
+    finally:
+        win.close()
+        app.processEvents()
+
+

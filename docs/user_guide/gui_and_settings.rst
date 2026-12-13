@@ -20,7 +20,7 @@ Window Layout
   - **Model Selection:** *Parallel* / *Sequential* / *Target* / *ODE-defined*.
   - **Components:** Lifetime table with initial guesses, lower/upper bounds, fixed checkboxes,
     and add/remove row controls.
-  - **IRF and Time-Zero:** IRF mode (``None``, ``Gaussian``, ``Clip``), FWHM, :math:`t_0`, and
+  - **IRF and Time-Zero:** IRF mode (``None`` or ``Gaussian``), FWHM, :math:`t_0`, and
     *Fit coherent artefact* checkbox.
   - **Fit Options:** Algorithm (defaults to Trust Region Reflective to honour positivity bounds),
     restrict-to-display-limits, and noise weighting.
@@ -79,14 +79,21 @@ The LDA Tab
 The **LDA** tab provides interactive Lifetime Density Analysis organised into three side-by-side
 control groups:
 
-1. **Regularisation & Solver:** Penalty type (``ridge`` / ``d1`` / ``d2``), alpha selection
-   method (``lcurve`` / ``gcv`` / ``morozov`` / ``fixed``), and explicit :math:`\alpha` value.
-2. **Lifetime Grid & Options:** Number of log-spaced lifetimes, :math:`[\tau_{\min}, \tau_{\max}]`
-   bounds, SVD rank pre-filtering (:math:`K`), non-negative constraint, coherent-artefact
-   suppression, and bootstrap iterations.
-3. **Actions & Diagnostics:** **Run LDA** button, diagnostic view toggles (integrated amplitude
-   spectrum :math:`A(\tau)`, L-curve/GCV curve, 2D heatmap :math:`S(\tau, \lambda)`, and detected
-   peak centroid table), and **Export map...** to save as a ``.pdat`` file.
+1. **Grid & Regularisation:** Lifetime grid density (points per decade) and range
+   :math:`[\tau_{\min}, \tau_{\max}]`, regulariser (**Tikhonov** or **Max. entropy (signed)**),
+   MaxEnt ``NEF`` prior factor, strength selection method (L-curve / GCV / Morozov / Manual for
+   Tikhonov; :math:`\chi^2 = N` / Bayesian / L-curve / GCV / Manual for MaxEnt), explicit strength
+   value, and **Average over λ posterior** (Bayesian MaxEnt only).
+2. **Solver Options:** SVD rank pre-filtering (:math:`K`), bootstrap iterations,
+   coherent-artefact suppression, non-negative constraint (Tikhonov only), constant offset
+   :math:`a_0(\lambda)` (:math:`\tau = \infty`) with optional regularisation, and
+   **Restrict fit to display limits**.
+3. **LDA Control & Plots:** Explorer view toggles (**Data** / **Fit** / **Residuals**),
+   **Run LDA**, **Citations...**, diagnostic figures (2D map, 1D slice, L-curve / MaxEnt
+   evidence, constant offset :math:`a_0(\lambda)`, Data+Fit+Res), **Save PDAT...**,
+   **Save session...**, **Load session...**, **Export results...**, and map styling checkboxes
+   (peak centroids, RMS dynamical content :math:`D_{\mathrm{RMS}}(\tau)`, sign inversion,
+   and :math:`\tau` cropping).
 
 Analysis & LDA Settings (``settings.toml``)
 -------------------------------------------
@@ -117,15 +124,11 @@ Presentation belongs to :class:`pymorgan.settings.Settings`; PyRATE-TA's own
    * - ``irf_mode``
      - ``Gaussian``
      - ``fit``
-     - ``None`` / ``Gaussian`` / ``Clip``
+     - ``None`` / ``Gaussian``
    * - ``irf_fwhm``
      - ``None``
      - ``fit``
      - Fixed IRF width; ``None`` fits it
-   * - ``t_min``
-     - ``None``
-     - ``fit``
-     - Clip delays below this (mode ``Clip``)
    * - ``ftol``
      - ``1e-8``
      - ``solver``
@@ -138,10 +141,6 @@ Presentation belongs to :class:`pymorgan.settings.Settings`; PyRATE-TA's own
      - ``2000``
      - ``solver``
      - Cap on optimiser iterations
-   * - ``variable_projection``
-     - ``True``
-     - ``solver``
-     - Solve linear amplitudes in closed form
    * - ``report_uncertainties``
      - ``True``
      - ``solver``
@@ -170,31 +169,82 @@ Presentation belongs to :class:`pymorgan.settings.Settings`; PyRATE-TA's own
    * - Field
      - Default
      - Meaning
-   * - ``lda_n_lifetimes``
-     - ``100``
-     - Grid points in the lifetime axis
+   * - ``lda_points_per_decade``
+     - ``20``
+     - Lifetime grid points per decade
    * - ``lda_tau_min``
      - ``None``
      - Grid lower bound (``None`` = auto from delay axis)
    * - ``lda_tau_max``
      - ``None``
      - Grid upper bound (``None`` = auto from delay axis)
+   * - ``lda_regulariser``
+     - ``Tikhonov``
+     - Regulariser: ``Tikhonov`` or ``MaxEnt`` (sign-unrestricted)
    * - ``lda_regularisation``
      - ``L-curve``
-     - Alpha selection: ``L-curve`` / ``GCV`` / ``Fixed``
+     - Strength selection: ``L-curve`` / ``GCV`` / ``Fixed`` / ``Bayesian`` / ``Discrepancy``
    * - ``lda_alpha``
      - ``1e-3``
-     - Regularisation strength when ``Fixed`` is selected
+     - Tikhonov strength when ``Fixed`` is selected
+   * - ``lda_lambda``
+     - ``100.0``
+     - MaxEnt :math:`\lambda` when ``Fixed`` is selected
+   * - ``lda_nef``
+     - ``2.0``
+     - MaxEnt nonlinearity enhancement factor (0 broad, 2–5 narrow)
+   * - ``lda_maxent_average``
+     - ``False``
+     - Average MaxEnt maps over :math:`\lambda` posterior (Bayesian only)
+   * - ``lda_maxent_prior``
+     - ``per_point``
+     - MaxEnt prior normalisation (``per_point`` / ``per_probe``)
    * - ``lda_non_negative``
      - ``False``
-     - Constrain lifetime density distribution to :math:`\ge 0`
+     - Constrain Tikhonov lifetime density distribution to :math:`\ge 0`
+   * - ``lda_constant_offset``
+     - ``False``
+     - Include a non-decaying constant offset spectrum :math:`a_0(\lambda)` (:math:`\tau = \infty`)
+   * - ``lda_penalise_offset``
+     - ``False``
+     - Regularise :math:`a_0(\lambda)` instead of solving it unpenalised
+   * - ``lda_dynamical_content``
+     - ``True``
+     - Plot RMS dynamical content :math:`D_{\mathrm{RMS}}(\tau)` in the 2D LDA side panel
+   * - ``lda_invert_sign``
+     - ``False``
+     - Flip the colour sign convention of the 2D map (:math:`-S`)
+   * - ``lda_crop_tau``
+     - ``False``
+     - Crop the plotted :math:`\tau` axis to the fitted delay window
+   * - ``lda_cmap``
+     - ``DkRd/Wh/DkBu``
+     - Colormap for 2D LDA contour maps
+   * - ``lda_n_contours``
+     - ``40``
+     - Number of filled contour levels on 2D LDA maps
+   * - ``lda_white_levels``
+     - ``2``
+     - Central white levels around zero
+   * - ``lda_contour_lines``
+     - ``True``
+     - Overlay black contour lines on 2D LDA maps
+   * - ``lda_contour_skip``
+     - ``2``
+     - Draw contour lines every :math:`k` filled levels
+   * - ``lda_contour_color``
+     - ``k``
+     - Colour of overlaid contour lines
+   * - ``lda_contour_linewidth``
+     - ``0.5``
+     - Linewidth of overlaid contour lines
 
 .. code-block:: python
 
    import pyrate_ta as pr
 
    pr.load_settings("settings.toml")
-   pr.update_settings(n_components=3, irf_mode="Clip", t_min=0.3)
+   pr.update_settings(n_components=3, time_limits=(0.3, None))
    pr.save_settings("settings.toml")
 
 In the GUI, **View → Settings...** opens a dual-tab editor containing both **Analysis

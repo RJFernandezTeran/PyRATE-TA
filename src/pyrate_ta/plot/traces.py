@@ -10,7 +10,7 @@ import numpy as np
 
 from ..log import get_logger
 from ..settings import get_settings
-from .matrix import as_dataset, as_fit_dataset
+from .matrix import as_dataset, as_fit_dataset, residual_matrix
 from .style import overlay_styles
 
 logger = get_logger(__name__)
@@ -229,7 +229,7 @@ def plot_kinetics_with_residuals(
     pm_plot_settings = replace(pm_s, legend_location=target_loc)
     data_style, fit_style = overlay_styles("kinetics", settings=s)
 
-    show_residuals = incl_residuals and (fit is not None and getattr(fit, "R", None) is not None)
+    show_residuals = incl_residuals and (residual_matrix(fit) is not None)
 
     if show_residuals:
         if ax is None:
@@ -308,7 +308,9 @@ def plot_kinetics_with_residuals(
             or (statistic is not None and getattr(statistic, "weighted", False))
         )
 
-        res_matrix = np.asarray(fit.R, dtype=float).copy()
+        res_mat = residual_matrix(fit)
+        assert res_mat is not None
+        res_matrix = res_mat.copy()
         res_label = "r/$\\sigma$" if is_weighted else "Res."
 
         if is_weighted:
@@ -459,7 +461,7 @@ def plot_spectra_with_residuals(
     pm_plot_settings = replace(pm_s, legend_location=target_loc)
     data_style, fit_style = overlay_styles("spectra", settings=s)
 
-    show_residuals = incl_residuals and (fit is not None and getattr(fit, "R", None) is not None)
+    show_residuals = incl_residuals and (residual_matrix(fit) is not None)
 
     if show_residuals:
         if ax is None:
@@ -540,7 +542,9 @@ def plot_spectra_with_residuals(
             or (statistic is not None and getattr(statistic, "weighted", False))
         )
 
-        res_matrix = np.asarray(fit.R, dtype=float).copy()
+        res_mat = residual_matrix(fit)
+        assert res_mat is not None
+        res_matrix = res_mat.copy()
         res_label = "r/$\\sigma$" if is_weighted else "Res."
 
         if is_weighted:

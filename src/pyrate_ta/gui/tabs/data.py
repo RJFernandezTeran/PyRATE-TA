@@ -129,6 +129,10 @@ class DataTabMixin:
         self._current_path = None
         self.fit_result = None
         self.lda_result = None
+        for btn_name in ("ShowDataButton", "LDAShowDataButton"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.setChecked(True)
         self.DataLoadedLamp.set_state("off")
         self._set_noise_lamp(None)
         self._detach_crosshair()
@@ -160,13 +164,16 @@ class DataTabMixin:
             if widget is not None and getattr(self, "fit_result", None) is None:
                 widget.setEnabled(False)
                 widget.setToolTip("No fit result yet")
-        for name in _LDA_ONLY_WIDGETS:
-            widget = getattr(self, name, None)
-            if widget is not None:
-                has_lda = bool(on) and getattr(self, "lda_result", None) is not None
-                widget.setEnabled(has_lda)
-                if not has_lda:
-                    widget.setToolTip("Run LDA first")
+        if hasattr(self, "_set_lda_widgets_enabled"):
+            self._set_lda_widgets_enabled(bool(on and getattr(self, "lda_result", None) is not None))
+        else:
+            for name in _LDA_ONLY_WIDGETS:
+                widget = getattr(self, name, None)
+                if widget is not None:
+                    has_lda = getattr(self, "lda_result", None) is not None
+                    widget.setEnabled(has_lda)
+                    if not has_lda:
+                        widget.setToolTip("Run LDA first")
         for name, reason in _UNIMPLEMENTED.items():
             w = getattr(self, name, None)
             if w is not None:
@@ -442,7 +449,12 @@ class DataTabMixin:
             self._axes[name].clear()
         self._render_kinetics(rebuild=False)
         self._render_spectra(rebuild=False)
-        if getattr(self, "fit_result", None) is not None and self.current_view() != "data":
+        active = (
+            self.active_explorer_result()
+            if hasattr(self, "active_explorer_result")
+            else getattr(self, "fit_result", None)
+        )
+        if active is not None and self.current_view() != "data":
             pass  # the contour view is unaffected by a cut change
         self._tidy_shared_axes()
         self._style_preview(self.PlotArea)
@@ -514,7 +526,11 @@ class DataTabMixin:
         kwargs = pc.contour_kwargs() if pc is not None else {}
         kwargs.setdefault("cbarLbl", "top")
         view = self.current_view() if hasattr(self, "current_view") else "data"
-        fit = getattr(self, "fit_result", None)
+        fit = (
+            self.active_explorer_result()
+            if hasattr(self, "active_explorer_result")
+            else getattr(self, "fit_result", None)
+        )
 
         try:
             if view == "data" or fit is None:
@@ -523,18 +539,21 @@ class DataTabMixin:
                 # The fit surface and the residuals go through the same
                 # PyMORGAN plotter as the data (see pyrate_ta.plot.matrix), so the
                 # three views are directly comparable.
-                from ...plot.matrix import plot_matrix
+                from ...plot.matrix import fitted_matrix, plot_matrix, residual_matrix
 
-                M = fit.C @ fit.S.T if view == "fit" else fit.R
-                plot_matrix(
-                    fit.t,
-                    fit.probe if fit.probe is not None else self.dataset.probe,
-                    M,
-                    ax=ax,
-                    dataset=self.dataset,
-                    title="Fit" if view == "fit" else "Residuals",
-                    **kwargs,
-                )
+                M = fitted_matrix(fit) if view == "fit" else residual_matrix(fit)
+                if M is None:
+                    self.dataset.plot_contour(ax=ax, **kwargs)
+                else:
+                    plot_matrix(
+                        fit.t,
+                        fit.probe if fit.probe is not None else self.dataset.probe,
+                        M,
+                        ax=ax,
+                        dataset=self.dataset,
+                        title="Fit" if view == "fit" else "Residuals",
+                        **kwargs,
+                    )
         except Exception as exc:
             logger.debug("contour render failed", exc_info=True)
             QMessageBox.warning(self, "Plot failed", str(exc))
@@ -628,13 +647,20 @@ class DataTabMixin:
         the same PyMORGAN plotter, so the cut positions, colours and units match
         the data underneath exactly.
         """
-        fit = getattr(self, "fit_result", None)
+        fit = (
+            self.active_explorer_result()
+            if hasattr(self, "active_explorer_result")
+            else getattr(self, "fit_result", None)
+        )
         if fit is None:
             return
-        from ...plot.matrix import as_dataset
+        from ...plot.matrix import as_dataset, fitted_matrix
 
-        probe = fit.probe if fit.probe is not None else self.dataset.probe
-        wrapped = as_dataset(fit.t, probe, fit.C @ fit.S.T, self.dataset)
+        mat = fitted_matrix(fit)
+        if mat is None:
+            return
+        probe = fit.probe if getattr(fit, "probe", None) is not None else self.dataset.probe
+        wrapped = as_dataset(fit.t, probe, mat, self.dataset)
         before = list(ax.lines)
         try:
             if kind == "kinetics":
@@ -826,7 +852,11 @@ class DataTabMixin:
         import matplotlib.pyplot as plt
 
         pm.apply_style()
-        fit = getattr(self, "fit_result", None)
+        fit = (
+            self.active_explorer_result()
+            if hasattr(self, "active_explorer_result")
+            else getattr(self, "fit_result", None)
+        )
         incl_res_cb = getattr(self, "PP_IncludeResiduals", None)
         incl_res = bool(incl_res_cb.isChecked()) if incl_res_cb is not None else False
 
@@ -893,12 +923,16 @@ class DataTabMixin:
                     return
                 self._plot_cut_traces("spectra", cuts)
             elif kind in ("trio", "data_fit_residuals"):
-                fit = getattr(self, "fit_result", None)
+                fit = (
+                    self.active_explorer_result()
+                    if hasattr(self, "active_explorer_result")
+                    else getattr(self, "fit_result", None)
+                )
                 if fit is None:
                     QMessageBox.information(
                         self,
                         "No fit result",
-                        "No fit result available yet; fit a model before plotting Data+Fit+Residuals.",
+                        "No fit or LDA result available yet; fit a model before plotting Data+Fit+Residuals.",
                     )
                     return
                 from ...plot.matrix import plot_data_fit_residuals
