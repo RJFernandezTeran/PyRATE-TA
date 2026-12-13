@@ -42,6 +42,11 @@ Contents
 
 from __future__ import annotations
 
+from .constrained import (
+    GSBConstraint,
+    solve_amplitudes_constrained,
+    solve_amplitudes_gsb_constrained,
+)
 from .cost import (
     FitStatistic,
     NoiseUnavailableError,
@@ -52,6 +57,21 @@ from .cost import (
 )
 from .driver import FitOutcome, FitReport, run_fit
 from .engines import fit_global, fit_kinetics, fit_target, preview_global
+from .groundstate import (
+    BleachRecoveryResult,
+    compute_absolute_spectra,
+    compute_max_gs_scale,
+    compute_min_gs_scale,
+    estimate_excitation_fraction,
+    to_molar_extinction,
+    to_stimulated_emission_basis,
+)
+from .joint import (
+    JointDatasetSpec,
+    fit_global_joint,
+    fit_target_joint,
+    preview_global_joint,
+)
 from .prepare import ProblemData, prepare
 from .varpro import project, solve_amplitudes
 
@@ -59,6 +79,17 @@ __all__ = [
     # varpro
     "solve_amplitudes",
     "project",
+    # constrained & GSB/SE
+    "GSBConstraint",
+    "solve_amplitudes_constrained",
+    "solve_amplitudes_gsb_constrained",
+    "BleachRecoveryResult",
+    "compute_absolute_spectra",
+    "compute_min_gs_scale",
+    "compute_max_gs_scale",
+    "to_stimulated_emission_basis",
+    "estimate_excitation_fraction",
+    "to_molar_extinction",
     # cost
     "Weights",
     "build_weights",
@@ -71,6 +102,10 @@ __all__ = [
     "fit_global",
     "fit_target",
     "preview_global",
+    "JointDatasetSpec",
+    "fit_global_joint",
+    "fit_target_joint",
+    "preview_global_joint",
     "prepare",
     "ProblemData",
     # driver

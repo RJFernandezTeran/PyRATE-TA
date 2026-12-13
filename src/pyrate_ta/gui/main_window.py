@@ -79,6 +79,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         self._ss_abs_spectrum = None
         self._ss_em = None
         self._ss_em_spectrum = None
+        self._gsb_slider_max = 3.0
 
         self._init_fit_methods()
         self._init_plot_controls()
@@ -88,6 +89,10 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         self._build_menus()
         self._apply_button_aesthetics()
         self._on_reference_spectra_changed()
+        gsb_opts = getattr(self, "GSBOptionsWidget", None)
+        if gsb_opts is not None:
+            gsb_opts.setVisible(False)
+        self._sync_gsb_controls()
 
         self.DataLoadedLamp.set_state("off")
         self._set_dataset_widgets_enabled(False)
@@ -224,6 +229,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
     def _wire(self):
         self._connect("LoadPDATButton", "clicked", self.open_file)
         self._connect("ClearDataButton", "clicked", self.clear_data)
+        self._connect("JointFitButton", "clicked", lambda *_: self.open_joint_fit_dialog())
 
         self._connect("AddComponentButton", "clicked", self._add_component)
         self._connect("RemoveComponentButton", "clicked", self._remove_component)
@@ -245,15 +251,13 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         self._connect("ExportSurfacesButton", "clicked", lambda *_: self.export_surfaces())
         self._connect("ExportAllButton", "clicked", lambda *_: self.export_all_fit_results())
         self._connect("PlotSteadyStateCheckBox", "toggled", self._on_plot_ss_toggled)
-        self._connect(
-            "GSBRecoveryCheckBox",
-            "toggled",
-            lambda *_: (
-                self._render_species_spectra()
-                if getattr(self, "fit_result", None) is not None
-                else None
-            ),
-        )
+        self._connect("GSBRecoveryCheckBox", "toggled", self._on_gsb_toggled)
+        self._connect("GSBModeComboBox", "currentIndexChanged", self._on_gsb_mode_changed)
+        self._connect("GSBScaleSpinBox", "valueChanged", self._on_gsb_spinbox_changed)
+        self._connect("GSBScaleSlider", "valueChanged", self._on_gsb_slider_changed)
+        self._connect("GSBAutoScaleButton", "clicked", self._on_gsb_auto_clicked)
+        self._connect("GSBSEConvertCheckBox", "toggled", lambda *_: self._rerender_species_if_fitted())
+        self._connect("GSBClipNegativeCheckBox", "toggled", lambda *_: self._rerender_species_if_fitted())
         from PyQt6.QtWidgets import QButtonGroup
 
         self._view_button_group = getattr(self, "PlotWhatButtonGroup", None)
@@ -324,6 +328,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
     def _build_menus(self):
         self._connect("actionOpen", "triggered", self.open_file)
         self._connect("actionClear", "triggered", self.clear_data)
+        self._connect("actionJointFit", "triggered", lambda *_: self.open_joint_fit_dialog())
         self._connect("actionSaveFit", "triggered", lambda: self.save_fit_session(ask=True))
         self._connect("actionLoadFit", "triggered", self.load_fit_session)
         self._connect(
@@ -342,6 +347,16 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             "actionExportFitZip",
             "triggered",
             lambda *_: self.export_all_fit_results(as_zip=True),
+        )
+        self._connect(
+            "actionExportPythonScript",
+            "triggered",
+            lambda *_: self.export_python_script_dialog(),
+        )
+        self._connect(
+            "actionCopyPythonScript",
+            "triggered",
+            lambda *_: self.copy_python_script_to_clipboard(),
         )
         self._connect("actionLoadAbsSpectrum", "triggered", self.load_abs_spectrum)
         self._connect("actionLoadEmSpectrum", "triggered", self.load_em_spectrum)
@@ -511,6 +526,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             self.dataset.gs_spectrum = gs_on_grid
             self.dataset.gs_raw = (x_raw, y_raw)
             self.dataset.gs_filename = Path(path).name
+            self.dataset.gs_path = str(path)
 
             import pymorgan as pm
 
@@ -572,6 +588,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             self.dataset.em_spectrum = em_on_grid
             self.dataset.em_raw = (x_raw, y_raw)
             self.dataset.em_filename = Path(path).name
+            self.dataset.em_path = str(path)
 
             import pymorgan as pm
 
@@ -606,9 +623,11 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             self.dataset.gs_spectrum = None
             self.dataset.gs_raw = None
             self.dataset.gs_filename = None
+            self.dataset.gs_path = None
             self.dataset.em_spectrum = None
             self.dataset.em_raw = None
             self.dataset.em_filename = None
+            self.dataset.em_path = None
         self.statusBar().showMessage("Reference absorption and emission spectra cleared", 5000)
         self._set_ss_checkboxes(False)
         self._on_reference_spectra_changed()
@@ -754,6 +773,81 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
                 self._render_species_spectra()
             elif hasattr(self, "render_all"):
                 self.render_all()
+
+    def _rerender_species_if_fitted(self):
+        if getattr(self, "fit_result", None) is not None and hasattr(self, "_render_species_spectra"):
+            self._render_species_spectra()
+
+    def _sync_gsb_controls(self, model_type: str | None = None):
+        """Enable GSB/SE controls for EAS/SAS and disable them for Parallel DAS."""
+        mt = model_type
+        if mt is None:
+            mt = self.model_type() if hasattr(self, "model_type") else "Sequential"
+        is_parallel = str(mt).strip().lower().startswith("parallel")
+        chk = getattr(self, "GSBRecoveryCheckBox", None)
+        opts = getattr(self, "GSBOptionsWidget", None)
+        if chk is not None:
+            chk.setEnabled(not is_parallel)
+            if is_parallel:
+                chk.setToolTip(
+                    "GSB / SE recovery applies to species spectra (EAS / SAS), not Parallel DAS."
+                )
+            else:
+                chk.setToolTip(
+                    "Recover pure positive component spectra by accounting for ground-state bleach (and stimulated emission)"
+                )
+        if opts is not None:
+            opts.setVisible(bool(not is_parallel and chk is not None and chk.isChecked()))
+
+    def _on_gsb_toggled(self, checked: bool = False):
+        opts = getattr(self, "GSBOptionsWidget", None)
+        chk = getattr(self, "GSBRecoveryCheckBox", None)
+        if opts is not None:
+            opts.setVisible(bool(checked and (chk is None or chk.isEnabled())))
+        self._rerender_species_if_fitted()
+
+    def _on_gsb_mode_changed(self, *_args):
+        self._rerender_species_if_fitted()
+
+    def _on_gsb_spinbox_changed(self, value: float):
+        combo = getattr(self, "GSBModeComboBox", None)
+        if combo is not None:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(2)
+            combo.blockSignals(False)
+        slider = getattr(self, "GSBScaleSlider", None)
+        if slider is not None:
+            slider_max = max(float(getattr(self, "_gsb_slider_max", 3.0)), float(value) * 1.2, 1.0)
+            self._gsb_slider_max = slider_max
+            pos = int(round((float(value) / slider_max) * max(slider.maximum(), 1)))
+            slider.blockSignals(True)
+            slider.setValue(max(0, min(slider.maximum(), pos)))
+            slider.blockSignals(False)
+        self._rerender_species_if_fitted()
+
+    def _on_gsb_slider_changed(self, pos: int):
+        slider = getattr(self, "GSBScaleSlider", None)
+        s_max = max(slider.maximum(), 1) if slider is not None else 300
+        scale = (float(pos) / float(s_max)) * float(getattr(self, "_gsb_slider_max", 3.0))
+        spin = getattr(self, "GSBScaleSpinBox", None)
+        if spin is not None:
+            spin.blockSignals(True)
+            spin.setValue(scale)
+            spin.blockSignals(False)
+        combo = getattr(self, "GSBModeComboBox", None)
+        if combo is not None:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(2)
+            combo.blockSignals(False)
+        self._rerender_species_if_fitted()
+
+    def _on_gsb_auto_clicked(self):
+        combo = getattr(self, "GSBModeComboBox", None)
+        if combo is not None:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+        self._rerender_species_if_fitted()
 
     def _on_include_ss_toggled(self, checked: bool = False):
         """Called when 'Include SS-spectra' checkbox is toggled."""
@@ -930,6 +1024,177 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(local_html)))
         else:
             QDesktopServices.openUrl(QUrl("https://rjfernandezteran.github.io/PyRATE-TA/"))
+
+    # ------------------------------------------------------------------ #
+    #                       Python Script Export                         #
+    # ------------------------------------------------------------------ #
+    def _active_result_for_script(self):
+        """Return the result bound to the currently active analysis tab (LDA or discrete fit)."""
+        is_lda_tab = hasattr(self, "is_lda_tab_active") and self.is_lda_tab_active()
+        if is_lda_tab:
+            return getattr(self, "lda_result", None)
+        return getattr(self, "fit_result", None)
+
+    def _sync_script_export_actions(self):
+        """Enable or disable script-export menu actions based on available results."""
+        from .mw_common import _TOOLTIPS
+
+        has_res = self._active_result_for_script() is not None
+        for act_name in ("actionExportPythonScript", "actionCopyPythonScript"):
+            act = getattr(self, act_name, None)
+            if act is not None:
+                act.setEnabled(bool(has_res))
+                act.setToolTip(_TOOLTIPS.get(act_name, "") if has_res else "Run a fit or LDA first")
+
+    def _build_gui_python_script(self, *, export_dir: str | Path | None = None) -> str | None:
+        """Build a reproducible Python script for the active GUI analysis."""
+        res = self._active_result_for_script()
+        if res is None:
+            return None
+
+        recover_gsb: bool | None = None
+        if not hasattr(res, "tau_grid"):
+            model_type = str(getattr(res, "model_type", "")).lower()
+            if not model_type.startswith("parallel"):
+                gsb_chk = getattr(self, "GSBRecoveryCheckBox", None)
+                if gsb_chk is not None:
+                    recover_gsb = bool(gsb_chk.isChecked())
+
+        return pr.to_python_script(
+            res,
+            dataset=getattr(self, "dataset", None),
+            recover_gsb=recover_gsb,
+            export_dir=export_dir,
+        )
+
+    def export_python_script_dialog(self, path: str | Path | None = None) -> Path | None:
+        """Export the active fit or LDA workflow as a standalone ``.py`` script."""
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+        res = self._active_result_for_script()
+        if res is None:
+            return None
+
+        if path is None:
+            start_dir = Path(self._get_dialog_dir())
+            src = getattr(res, "source", None) or getattr(self, "_current_path", None)
+            stem = Path(str(src)).stem if src else "pyrate_analysis"
+            suffix_tag = "_lda" if hasattr(res, "tau_grid") else "_analysis"
+            default_path = start_dir / f"{stem}{suffix_tag}.py"
+            chosen, _ = QFileDialog.getSaveFileName(
+                self,
+                "Export Analysis as Python Script",
+                str(default_path),
+                "Python scripts (*.py);;All files (*)",
+            )
+            if not chosen:
+                return None
+            target = Path(chosen)
+        else:
+            target = Path(path)
+
+        try:
+            script_text = self._build_gui_python_script(export_dir=target.parent / "exports")
+            if script_text is None:
+                return None
+            if target.suffix.lower() != ".py":
+                target = target.with_suffix(".py")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(script_text, encoding="utf-8")
+        except Exception as exc:
+            logger.debug("exporting Python script failed", exc_info=True)
+            QMessageBox.warning(self, "Export Python script failed", str(exc))
+            return None
+
+        self._last_dir = str(target.parent)
+        self.statusBar().showMessage(f"Exported Python script: {target.name}", 6000)
+        return target
+
+    def copy_python_script_to_clipboard(self) -> str | None:
+        """Copy the generated Python script for the active fit/LDA to the clipboard."""
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+
+        try:
+            script_text = self._build_gui_python_script()
+            if script_text is None:
+                return None
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(script_text)
+        except Exception as exc:
+            logger.debug("copying Python script to clipboard failed", exc_info=True)
+            QMessageBox.warning(self, "Copy Python script failed", str(exc))
+            return None
+
+        self.statusBar().showMessage("Python script copied to the clipboard", 5000)
+        return script_text
+
+    # ------------------------------------------------------------------ #
+    #                     Joint Multi-Dataset Workspace                  #
+    # ------------------------------------------------------------------ #
+    def open_joint_fit_dialog(self, *, loaded_joint_fit=None):
+        """Open the interactive Joint Multi-Dataset Global & Target Fitting workspace."""
+        from .joint_dialog import JointFitDialog
+
+        taus = None
+        bounds = None
+        fixed = None
+        model_type = self.model_type() if hasattr(self, "model_type") else None
+        scheme = getattr(self, "custom_scheme", None)
+        if hasattr(self, "read_lifetimes"):
+            try:
+                taus, bounds, fixed = self.read_lifetimes()
+            except Exception:
+                pass
+
+        dlg = JointFitDialog(
+            self,
+            initial_dataset=getattr(self, "dataset", None),
+            initial_path=getattr(self, "_current_path", None),
+            model_type=model_type,
+            taus=taus,
+            bounds=bounds,
+            fixed=fixed,
+            scheme=scheme,
+            loaded_joint_fit=loaded_joint_fit,
+        )
+        self._joint_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def adopt_joint_subfit(self, dataset, sub_fit, *, path: str | None = None, custom_scheme=None):
+        """Load a dataset and sub-fit produced by ``JointFitDialog`` into the main window."""
+        self.dataset = dataset
+        self._current_path = path
+        if path:
+            self._last_dir = str(Path(path).parent)
+        self.DataLoadedLamp.set_state("loaded")
+        if self.plot_controls is not None:
+            self.plot_controls.set_dataset(dataset)
+        self._set_dataset_widgets_enabled(True)
+        self._sync_model_tables()
+
+        if custom_scheme is not None:
+            self.custom_scheme = custom_scheme
+        if hasattr(self, "_select_model_type"):
+            self._select_model_type(str(sub_fit.model_type))
+        if hasattr(self, "_set_component_count"):
+            self._set_component_count(len(sub_fit.taus))
+        if (
+            str(sub_fit.model_type) == str(pr.ModelType.TARGET)
+            and custom_scheme is not None
+            and hasattr(self, "RateFitTable")
+        ):
+            self.RateFitTable.setVerticalHeaderLabels(list(custom_scheme.parameter_names()))
+
+        self.fit_result = sub_fit
+        self._show_fit_result(preview=bool((getattr(sub_fit, "settings", {}) or {}).get("preview", False)))
+        self.statusBar().showMessage(
+            f"Adopted joint sub-fit ({sub_fit.model_type}, {len(sub_fit.taus)} component(s)).",
+            6000,
+        )
 
     def _about(self):
         from .about_dialog import ModernAboutDialog

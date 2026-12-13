@@ -150,6 +150,20 @@ def test_gsb_se_recovery_exports_differential_and_abs_side_by_side(tmp_path):
     assert "GSB / SE Pure Positive Recovery" in report
     assert "GSB scale (a)" in report
     assert "SE scale (b)" in report
+    assert "SE conversion  : applied" in report
+
+
+def test_gs_only_summary_does_not_report_bogus_se_scale(tmp_path):
+    """When only gs_spectrum is supplied, summary must not emit a bogus SE scale line."""
+    ds, _, _, gs, _ = _make_dataset(with_refs=False, source=str(tmp_path / "gs_only.pdat"))
+    ds.gs_spectrum = gs
+    fit = pr.fit_global(ds, taus=[3.0, 100.0], irf_fwhm=0.25, model_type="Sequential")
+
+    paths = fit.export_results(tmp_path, dataset=ds, recover_gsb=True)
+    report = paths.summary.read_text(encoding="utf-8")
+    assert "GSB / SE Pure Positive Recovery" in report
+    assert "GSB scale (a)" in report
+    assert "SE scale (b)" not in report
 
 
 def test_target_fit_sas_and_k_matrix_in_summary(tmp_path):
@@ -324,7 +338,16 @@ def test_restricted_probe_and_delay_window_with_gsb_and_weighted_chi2(tmp_path):
     paths = fit.export_results(tmp_path, dataset=ds, recover_gsb=True)
     spec_mat = np.loadtxt(paths.spectra, delimiter=",", skiprows=1)
     assert spec_mat.shape == (fit.probe.size, 5)  # probe + 2 diff + 2 _abs
-    assert np.min(spec_mat[:, 3:5]) >= -1e-12
+    # Unclipped default keeps small baseline noise outside active window while cancelling GSB/SE dips
+    assert np.min(spec_mat[:, 3:5]) > -0.02
+    assert np.min(spec_mat[:, 1:3]) < -0.1
+
+    # clip_negative=True clamps all recovered columns >= 0
+    clipped_csv = fit.export_spectra(
+        tmp_path / "clipped_eas.csv", dataset=ds, recover_gsb=True, clip_negative=True
+    )
+    clipped_mat = np.loadtxt(clipped_csv, delimiter=",", skiprows=1)
+    assert np.min(clipped_mat[:, 3:5]) >= -1e-12
 
     txt = paths.summary.read_text(encoding="utf-8")
     assert "1/sigma weighted" in txt

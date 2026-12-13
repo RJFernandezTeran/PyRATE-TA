@@ -59,6 +59,16 @@ class ExportedFitPaths(NamedTuple):
     archive: Path | None = None
 
 
+class ExportedJointFitPaths(NamedTuple):
+    """Paths written by :func:`export_fit_results` for a joint multi-dataset fit."""
+
+    summary: Path
+    datasets: tuple[ExportedFitPaths, ...]
+    timestamp: str
+    shared_spectra: Path | None = None
+    archive: Path | None = None
+
+
 def make_timestamp(dt: datetime | None = None) -> str:
     """Return a filesystem-safe ``YYYYMMDD-HHMMSS`` timestamp string."""
     now = dt if dt is not None else datetime.now()
@@ -69,9 +79,11 @@ def make_timestamp(dt: datetime | None = None) -> str:
 #                        Internal resolution helpers                          #
 # --------------------------------------------------------------------------- #
 def _is_fit_like(obj: Any) -> bool:
-    """True when ``obj`` looks like a ``KineticFit`` or ``LoadedFit``."""
+    """True when ``obj`` looks like a ``KineticFit``, ``LoadedFit``, or joint fit."""
     if obj is None or isinstance(obj, (str, bytes, os.PathLike, Path)):
         return False
+    if hasattr(obj, "datasets") and hasattr(obj, "taus"):
+        return True
     return (hasattr(obj, "taus") and hasattr(obj, "S")) or (
         hasattr(obj, "meta") and hasattr(obj, "_arrays")
     )
@@ -194,7 +206,11 @@ def _species_names(fit: Any) -> list[str]:
     """Kinetic + artefact column names, matching ``plot_concentrations``."""
     from ..plot.concentrations import species_labels_for
 
-    raw = species_labels_for(fit)
+    if hasattr(fit, "datasets") and fit.datasets:
+        n_kin = _n_kinetic(fit)
+        raw = species_labels_for(fit.datasets[0])[:n_kin]
+    else:
+        raw = species_labels_for(fit)
     return [_clean_csv_text(name) or f"S{i + 1}" for i, name in enumerate(raw)]
 
 
@@ -241,6 +257,19 @@ def _format_tau_tag(
 
 
 def _source_stem_and_dir(fit: Any, directory: str | os.PathLike[str] | None = None) -> tuple[str, Path]:
+    if hasattr(fit, "datasets"):
+        first_src = next(
+            (_fit_attr(sub, "source", None) for sub in fit.datasets if _fit_attr(sub, "source", None)),
+            None,
+        )
+        if first_src:
+            src_path = Path(str(first_src))
+            stem = f"{src_path.stem or 'pyrate'}_joint"
+            base_dir = Path(directory) if directory is not None else src_path.parent
+        else:
+            stem = "pyrate_joint"
+            base_dir = Path(directory) if directory is not None else Path.cwd()
+        return stem, base_dir
     source = _fit_attr(fit, "source", None)
     if source:
         src_path = Path(str(source))
@@ -267,6 +296,18 @@ def _delimiter_for(path: Path) -> str:
     return ","
 
 
+def _resolve_probe_unit(fit: Any, dataset: Any = None) -> str | None:
+    """Resolve probe axis unit string from ``dataset.units`` or ``fit.settings``."""
+    if dataset is not None:
+        units = getattr(dataset, "units", None) or {}
+        if isinstance(units, dict) and units.get("unitsL_ltx"):
+            return str(units["unitsL_ltx"])
+    settings = _fit_attr(fit, "settings", None) or {}
+    if isinstance(settings, dict) and settings.get("probe_unit"):
+        return str(settings["probe_unit"])
+    return None
+
+
 def _resolve_gsb_recovery(
     fit: Any,
     probe: np.ndarray,
@@ -276,6 +317,14 @@ def _resolve_gsb_recovery(
     S_abs: Any = None,
     gs_spectrum: Any = None,
     em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
 ) -> tuple[np.ndarray | None, Any]:
     """Return ``(S_abs_kinetic, bleach_result)`` when GSB/SE recovery is requested."""
     n_kin = _n_kinetic(fit)
@@ -292,12 +341,17 @@ def _resolve_gsb_recovery(
     if not recover_gsb:
         return None, None
 
-    # Check if fit already carries pre-computed S_abs (and no new reference spectra override it)
+    # Check if fit already carries pre-computed S_abs (and no custom overrides apply)
     existing_s_abs = getattr(fit, "S_abs", None)
     if (
         existing_s_abs is not None
         and gs_spectrum is None
         and em_spectrum is None
+        and str(gs_scale).lower() == "auto"
+        and str(em_scale).lower() == "auto"
+        and gs_stoichiometry is None
+        and emissive_mask is None
+        and not clip_negative
         and (
             dataset is None
             or (
@@ -364,9 +418,18 @@ def _resolve_gsb_recovery(
     bleach_res = compute_absolute_spectra(
         S_kin,
         gs_spectrum=gs_vec,
+        f=gs_stoichiometry,
+        gs_scale=gs_scale,
         em_spectrum=em_vec,
-        gs_scale="auto",
-        em_scale="auto",
+        em_scale=em_scale,
+        probe=probe,
+        probe_unit=_resolve_probe_unit(fit, dataset=dataset),
+        apply_se_correction=apply_se_correction,
+        emissive_mask=emissive_mask,
+        method=gs_method,
+        clip_negative=clip_negative,
+        model_type=_fit_attr(fit, "model_type", None),
+        allow_das=allow_das,
     )
     return bleach_res.S_abs[:, :n_kin], bleach_res
 
@@ -417,6 +480,148 @@ def _write_delimited_table(
 # --------------------------------------------------------------------------- #
 #                       Companion .txt fit report                             #
 # --------------------------------------------------------------------------- #
+def _format_joint_fit_report(
+    fit: Any,
+    *,
+    dataset: Any = None,
+    timestamp: str | None = None,
+    bleach_result: Any = None,
+) -> str:
+    """Format a unified multi-dataset terminal-style report for a joint fit."""
+    from ..__about__ import __version__
+    from ..cite import citation_text
+    from ..helpers import format_lifetime
+
+    ts = _resolve_timestamp(fit, timestamp)
+    model_type = str(_fit_attr(fit, "model_type", "Unknown"))
+    spectra_mode = str(_fit_attr(fit, "spectra_mode", "independent"))
+    sub_fits = list(getattr(fit, "datasets", []))
+    labels = list(_fit_attr(fit, "labels", [f"dataset_{i + 1}" for i in range(len(sub_fits))]))
+    f_settings = _fit_settings(fit)
+    is_preview = bool(f_settings.get("preview", False))
+    time_u = str(f_settings.get("time_unit") or "")
+    u_sfx = f" {time_u}" if time_u else ""
+    rate_unit = f"{time_u}^-1" if time_u else "time^-1"
+
+    title_mode = (
+        f"Joint {model_type} Preview (no optimisation)"
+        if is_preview
+        else f"Joint {model_type} Fit Report"
+    )
+    lines: list[str] = [
+        _RULE_HEAVY,
+        f"PyRATE-TA v{__version__} -- {title_mode} ({len(sub_fits)} datasets, mode={spectra_mode})",
+        f"Timestamp: {ts}",
+        _RULE_HEAVY,
+        "",
+        "Joint Model & Solver Diagnostics",
+        _RULE_LIGHT,
+        f"  Model family   : {model_type} ({_spectra_kind(fit)})",
+        f"  Spectra mode   : {spectra_mode}",
+        f"  Balance mode   : {_fit_attr(fit, 'balance_mode', 'none')}"
+        + (" (pixel-count equalized)" if _fit_attr(fit, "equalize_dataset_weights", False) else ""),
+    ]
+
+    report = _fit_attr(fit, "report", None)
+    if report is not None:
+        conv = bool(getattr(report, "converged", False) if not isinstance(report, dict) else report.get("converged", False))
+        meth = getattr(report, "method", None) if not isinstance(report, dict) else report.get("method")
+        msg = getattr(report, "message", "") if not isinstance(report, dict) else report.get("message", "")
+        nfev = getattr(report, "n_evaluations", None) if not isinstance(report, dict) else report.get("n_evaluations")
+        lines.append(f"  Status         : {'CONVERGED' if conv else 'DID NOT CONVERGE'} ({meth}, {nfev} evals)")
+        lines.append(f"  Solver message : {msg}")
+
+    stat = _fit_attr(fit, "statistic", None)
+    if stat is not None:
+        if isinstance(stat, dict):
+            lines.append(
+                f"  Statistic      : {stat.get('kind')} = {float(stat.get('value', np.nan)):.5g} "
+                f"(N={stat.get('n_points')}, dof={stat.get('dof')})"
+            )
+        else:
+            lines.append(f"  Statistic      : {stat}")
+    lines.append("")
+
+    taus = np.atleast_1d(np.asarray(_fit_attr(fit, "taus", []), dtype=float))
+    errs = np.atleast_1d(np.asarray(_fit_attr(fit, "tau_err", np.full(len(taus), np.nan)), dtype=float))
+    fixed = np.atleast_1d(np.asarray(_fit_attr(fit, "is_fixed", np.zeros(len(taus), dtype=bool)), dtype=bool))
+    lines.append("Shared Kinetic Parameters")
+    lines.append(_RULE_LIGHT)
+    for i, (tau, err, fx) in enumerate(zip(taus, errs, fixed, strict=True)):
+        flag = " (fixed)" if fx else ""
+        if not np.isfinite(tau):
+            lines.append(f"  tau{i + 1:<2} = inf (non-decaying){flag} | k = 0")
+        else:
+            e_txt = f" +/- {err:.4g}" if np.isfinite(err) else ""
+            lines.append(f"  tau{i + 1:<2} = {format_lifetime(tau)}{e_txt}{u_sfx}{flag} | k = {1.0 / tau:.5g} {rate_unit}")
+    lines.append("")
+
+    etas = _fit_attr(fit, "etas", None)
+    eta_errs = _fit_attr(fit, "eta_err", None)
+    eta_fix = _fit_attr(fit, "eta_is_fixed", None)
+    t0s = np.atleast_1d(np.asarray(_fit_attr(fit, "t0s", []), dtype=float))
+    t0_errs = np.atleast_1d(np.asarray(_fit_attr(fit, "t0_errs", []), dtype=float))
+    irfs = list(_fit_attr(fit, "irf_fwhms", []) or [])
+    irf_errs = np.atleast_1d(np.asarray(_fit_attr(fit, "irf_errs", []), dtype=float))
+    d_weights = np.atleast_1d(np.asarray(_fit_attr(fit, "dataset_weights", []), dtype=float))
+    c0_list = list(_fit_attr(fit, "c0_list", []) or [])
+
+    lines.append("Per-Dataset Configuration & Results")
+    lines.append(_RULE_LIGHT)
+    for d, sub in enumerate(sub_fits):
+        lbl = labels[d] if d < len(labels) else f"dataset_{d + 1}"
+        src = _fit_attr(sub, "source", None) or "(in-memory)"
+        lines.append(f"  [{d + 1}] {lbl}  |  source: {src}  |  detector: {_fit_attr(sub, 'detector', 0)}")
+        if d < len(c0_list):
+            lines.append("      c0         : [" + ", ".join(f"{float(v):.4g}" for v in c0_list[d]) + "]")
+        if etas is not None and d < len(etas):
+            ee = float(eta_errs[d]) if (eta_errs is not None and d < len(eta_errs)) else np.nan
+            ef = bool(eta_fix[d]) if (eta_fix is not None and d < len(eta_fix)) else False
+            e_txt = f"{float(etas[d]):.5g}" + (f" +/- {ee:.3g}" if np.isfinite(ee) else "") + (" (fixed)" if ef else "")
+            lines.append(f"      eta        : {e_txt}")
+        if d < t0s.size:
+            t0e = float(t0_errs[d]) if d < t0_errs.size else np.nan
+            t0_txt = f"{float(t0s[d]):.5g}{u_sfx}" + (f" +/- {t0e:.3g}" if np.isfinite(t0e) else "")
+            irf_v = irfs[d] if d < len(irfs) else None
+            irf_e = float(irf_errs[d]) if d < irf_errs.size else np.nan
+            irf_txt = "None" if irf_v is None else f"{float(irf_v):.5g}{u_sfx}" + (f" +/- {irf_e:.3g}" if np.isfinite(irf_e) else "")
+            lines.append(f"      t0 / IRF   : t0={t0_txt}, IRF FWHM={irf_txt}, artifact={_fit_attr(sub, 'n_artifact', 0)}")
+        w_txt = f"{float(d_weights[d]):.4g}" if d < d_weights.size else "1"
+        sub_stat = _fit_attr(sub, "statistic", None)
+        s_txt = (
+            f"{sub_stat.get('kind')}={float(sub_stat.get('value', np.nan)):.5g}"
+            if isinstance(sub_stat, dict)
+            else (str(sub_stat) if sub_stat is not None else "")
+        )
+        lines.append(f"      weight/stat: w={w_txt} | {s_txt}")
+    lines.append("")
+
+    K = _fit_attr(fit, "K", None)
+    eigs = _fit_attr(fit, "eigenvalues", None)
+    scheme_text_val = _fit_attr(fit, "scheme_text", None)
+    if K is not None or scheme_text_val:
+        lines.append("Target Model Details")
+        lines.append(_RULE_LIGHT)
+        if scheme_text_val:
+            lines.append("  Scheme text    :")
+            for sline in str(scheme_text_val).strip().splitlines():
+                lines.append(f"    {sline}")
+        if K is not None:
+            lines.append(f"  Rate matrix K ({rate_unit}):")
+            K_arr = np.asarray(K, dtype=float)
+            for row in K_arr:
+                lines.append("    " + " ".join(f"{float(val):12.5g}" for val in row))
+        if eigs is not None:
+            lines.append("  Eigenvalues    : [" + ", ".join(f"{float(v):.5g}" for v in np.atleast_1d(eigs)) + "]")
+        lines.append("")
+
+    lines.append("References")
+    lines.append(_RULE_LIGHT)
+    lines.append(citation_text(["pyrate_ta", "chameleon2022", "vanstokkum2004"]))
+    lines.append("")
+    return "\n".join(lines)
+
+
 def format_fit_report(
     fit: Any,
     *,
@@ -437,6 +642,11 @@ def format_fit_report(
     from ..cite import citation_text
     from ..helpers import format_lifetime
     from ..settings import get_settings
+
+    if hasattr(fit, "datasets"):
+        return _format_joint_fit_report(
+            fit, dataset=dataset, timestamp=timestamp, bleach_result=bleach_result
+        )
 
     ts = _resolve_timestamp(fit, timestamp)
     s = get_settings()
@@ -769,22 +979,43 @@ def format_fit_report(
     # --- GSB / SE Pure Positive Spectra Recovery --------------------------- #
     gs_scale = getattr(bleach_result, "gs_scale", None)
     em_scale = getattr(bleach_result, "em_scale", None)
+    has_em = getattr(bleach_result, "has_em", em_scale is not None)
     if gs_scale is None:
         gs_scale = _fit_attr(fit, "gs_scale", None)
+    if em_scale is None and bleach_result is None:
+        em_scale = _fit_attr(fit, "em_scale", None)
+        has_em = em_scale is not None
     if bleach_result is not None or gs_scale is not None or getattr(fit, "S_abs", None) is not None:
         lines.append("GSB / SE Pure Positive Recovery")
         lines.append(_RULE_LIGHT)
+        method_lbl = getattr(bleach_result, "method", None) or _fit_attr(fit, "bleach_method", None)
+        if method_lbl:
+            lines.append(f"  Method         : {method_lbl}")
         if gs_scale is not None:
             gs_arr = np.atleast_1d(np.asarray(gs_scale, dtype=float))
             gs_txt = ", ".join(f"{v:.4g}" for v in gs_arr)
             lines.append(f"  GSB scale (a)  : [{gs_txt}]")
-        if em_scale is not None:
+        if has_em and em_scale is not None:
             em_arr = np.atleast_1d(np.asarray(em_scale, dtype=float))
             em_txt = ", ".join(f"{v:.4g}" for v in em_arr)
             lines.append(f"  SE scale (b)   : [{em_txt}]")
-        a_max = getattr(bleach_result, "a_max", None) or _fit_attr(fit, "a_max", None)
-        if a_max is not None:
-            lines.append(f"  Max GSB a_max  : {float(a_max):.4g}")
+            if getattr(bleach_result, "se_corrected", False):
+                lines.append("  SE conversion  : applied (lambda^4 / nu^-2)")
+        stoich = getattr(bleach_result, "f", None)
+        if stoich is None:
+            stoich = _fit_attr(fit, "gs_stoichiometry", None)
+        if stoich is not None:
+            s_arr = np.atleast_1d(np.asarray(stoich, dtype=float))
+            if not np.allclose(s_arr, 1.0):
+                s_txt = ", ".join(f"{v:.4g}" for v in s_arr)
+                lines.append(f"  Stoich. (f)    : [{s_txt}]")
+        a_min = getattr(bleach_result, "a_min", None)
+        if a_min is None:
+            a_min = _fit_attr(fit, "a_min", None)
+        if a_min is None:
+            a_min = getattr(bleach_result, "a_max", None) or _fit_attr(fit, "a_max", None)
+        if a_min is not None:
+            lines.append(f"  Min GSB a_min  : {float(a_min):.4g}")
         lines.append("")
 
     # --- Citations --------------------------------------------------------- #
@@ -840,72 +1071,27 @@ def export_fit_summary(
 # --------------------------------------------------------------------------- #
 #                    DAS / EAS / SAS Spectra CSV Export                       #
 # --------------------------------------------------------------------------- #
-def export_spectra(
-    fit_or_path: Any = None,
-    path_or_fit: Any = None,
+def _build_spectra_table_columns(
+    fit_obj: Any,
     *,
-    fit: Any = None,
-    path: str | os.PathLike[str] | None = None,
     dataset: Any = None,
     recover_gsb: bool = False,
     S_abs: Any = None,
-    bleach_result: Any = None,
     gs_spectrum: Any = None,
     em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
     include_artifact: bool = False,
-    metadata: bool = False,
-    timestamp: str | None = None,
-    write_summary: bool = False,
-    directory: str | os.PathLike[str] | None = None,
-    fmt: str = "%.12g",
-) -> Path:
-    """Export fitted species-associated spectra (DAS, EAS, or SAS) to CSV.
-
-    Parameters
-    ----------
-    fit_or_path, path_or_fit
-        The fit result (:class:`~pyrate_ta.results.KineticFit` or
-        :class:`~pyrate_ta.io.LoadedFit`) and optional destination path, in
-        either order. When no path is supplied, defaults to
-        ``<stem>_<DAS|EAS|SAS>_<YYYYMMDD-HHMMSS>.csv``.
-    dataset : pymorgan.Dataset1D, optional
-        Dataset providing axis units and steady-state reference spectra
-        (``gs_spectrum`` / ``em_spectrum``) when GSB/SE recovery is enabled.
-    recover_gsb : bool, default False
-        When ``True`` (or when ``S_abs`` is supplied), append pure-positive
-        GSB/SE-recovered columns ``<KIND>_<species>_abs`` side by side after
-        the differential ``<KIND>_<species>`` columns in the same CSV.
-    S_abs : array_like, optional
-        Pre-computed pure-positive spectra ``(Np, n_kinetic)``.
-    gs_spectrum, em_spectrum : array_like, optional
-        Explicit steady-state absorption / emission reference spectra on the
-        dataset or fitted probe grid.
-    include_artifact : bool, default False
-        Append coherent-artefact amplitude spectra (``Art_IRF``,
-        ``Art_dIRF/dt``, ``Art_d2IRF/dt2``) when present on ``fit``.
-    metadata : bool, default False
-        Keep ``False`` (default) for a single uncommented header row with zero
-        ``#`` lines. Set ``True`` only if ``#`` provenance comments are wanted
-        at the top of the file.
-    timestamp : str, optional
-        Shared ``YYYYMMDD-HHMMSS`` timestamp; defaults to ``fit.timestamp``.
-    write_summary : bool, default False
-        Also write ``<stem>_fit_summary_<timestamp>.txt`` in the same folder.
-    directory : str or Path, optional
-        Output folder used when ``path`` is omitted.
-    fmt : str, default ``"%.12g"``
-        Numeric format string passed to :func:`numpy.savetxt`.
-
-    Returns
-    -------
-    pathlib.Path
-        Path to the written CSV/TSV file.
-    """
+) -> tuple[list[str], list[np.ndarray], Any]:
+    """Return ``(headers, columns, bleach_res)`` for one fit's spectra table."""
     from ..settings import get_settings
 
-    fit_obj, target = _resolve_fit_and_path(
-        fit_or_path, path_or_fit, fit=fit, path=path, fn_name="export_spectra"
-    )
     S_raw = _fit_attr(fit_obj, "S", None)
     if S_raw is None:
         raise ValueError("this fit result carries no spectra array (S is None)")
@@ -913,14 +1099,6 @@ def export_spectra(
     Np = S_mat.shape[0]
     n_kin = _n_kinetic(fit_obj)
     n_art = int(_fit_attr(fit_obj, "n_artifact", 0) or 0)
-
-    ts = _resolve_timestamp(fit_obj, timestamp)
-    kind = _spectra_kind(fit_obj)
-    stem, base_dir = _source_stem_and_dir(fit_obj, directory)
-    if target is None:
-        target = base_dir / f"{stem}_{kind}_{ts}.csv"
-    elif not target.suffix:
-        target = target.with_suffix(".csv")
 
     time_u, probe_lbl, probe_u, _ = _resolve_units(fit_obj, dataset)
     fit_probe = _fit_attr(fit_obj, "probe", None)
@@ -949,6 +1127,7 @@ def export_spectra(
     species = _species_names(fit_obj)
     model_type = str(_fit_attr(fit_obj, "model_type", ""))
     is_target = model_type.lower().startswith("target")
+    kind = _spectra_kind(fit_obj)
 
     headers = [p_header]
     cols = [probe_vec]
@@ -983,8 +1162,15 @@ def export_spectra(
         S_abs=S_abs,
         gs_spectrum=gs_spectrum,
         em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        em_scale=em_scale,
+        gs_method=gs_method,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        apply_se_correction=apply_se_correction,
+        clip_negative=clip_negative,
+        allow_das=allow_das,
     )
-    bleach_res = bleach_result if bleach_result is not None else resolved_bleach
     if S_abs_kin is not None:
         for i in range(n_kin):
             sp = species[i] if i < len(species) else f"S{i + 1}"
@@ -999,6 +1185,61 @@ def export_spectra(
             art_lbl = ARTIFACT_LABELS[j] if j < len(ARTIFACT_LABELS) else f"g{j}"
             headers.append(f"Art_{_clean_csv_text(art_lbl)}")
             cols.append(S_mat[:, n_kin + j])
+
+    return headers, cols, resolved_bleach
+
+
+def _export_single_spectra(
+    fit_obj: Any,
+    target: Path | None,
+    *,
+    dataset: Any = None,
+    recover_gsb: bool = False,
+    S_abs: Any = None,
+    bleach_result: Any = None,
+    gs_spectrum: Any = None,
+    em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
+    include_artifact: bool = False,
+    metadata: bool = False,
+    timestamp: str | None = None,
+    write_summary: bool = False,
+    directory: str | os.PathLike[str] | None = None,
+    fmt: str = "%.12g",
+) -> Path:
+    ts = _resolve_timestamp(fit_obj, timestamp)
+    kind = _spectra_kind(fit_obj)
+    stem, base_dir = _source_stem_and_dir(fit_obj, directory)
+    if target is None:
+        target = base_dir / f"{stem}_{kind}_{ts}.csv"
+    elif not target.suffix:
+        target = target.with_suffix(".csv")
+
+    headers, cols, resolved_bleach = _build_spectra_table_columns(
+        fit_obj,
+        dataset=dataset,
+        recover_gsb=recover_gsb,
+        S_abs=S_abs,
+        gs_spectrum=gs_spectrum,
+        em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        em_scale=em_scale,
+        gs_method=gs_method,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        apply_se_correction=apply_se_correction,
+        clip_negative=clip_negative,
+        allow_das=allow_das,
+        include_artifact=include_artifact,
+    )
+    bleach_res = bleach_result if bleach_result is not None else resolved_bleach
 
     table = np.column_stack(cols)
     comments = (
@@ -1024,6 +1265,366 @@ def export_spectra(
             bleach_result=bleach_res,
         )
     return written
+
+
+def _resolve_joint_ref_sequence(arg: Any, m_ds: int) -> list[Any]:
+    if arg is None:
+        return [None] * m_ds
+    if isinstance(arg, (list, tuple)) and any(
+        v is None or isinstance(v, (np.ndarray, list, tuple)) or hasattr(v, "Z") for v in arg
+    ):
+        seq = list(arg)
+        if len(seq) < m_ds:
+            seq.extend([None] * (m_ds - len(seq)))
+        return seq[:m_ds]
+    return [arg] * m_ds
+
+
+def _write_padded_delimited_table(
+    path: Path,
+    headers: list[str],
+    cols: list[np.ndarray],
+    *,
+    delimiter: str,
+    fmt: str = "%.12g",
+    comment_lines: list[str] | None = None,
+) -> Path:
+    """Write multi-block numeric columns with varying lengths, blank-padding shorter blocks."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clean_headers = [h.replace(delimiter, " ").strip() for h in headers]
+    n_rows = max((int(np.asarray(c).size) for c in cols), default=0)
+
+    def _fmt_val(v: float) -> str:
+        if not np.isfinite(v):
+            return "nan"
+        return fmt % float(v)
+
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        if comment_lines:
+            for line in comment_lines:
+                handle.write(f"{line}\n")
+        handle.write(f"{delimiter.join(clean_headers)}\n")
+        for r in range(n_rows):
+            row_cells = [
+                _fmt_val(c[r]) if r < c.size else ""
+                for c in cols
+            ]
+            handle.write(f"{delimiter.join(row_cells)}\n")
+    return path
+
+
+def _export_joint_spectra(
+    fit_obj: Any,
+    target: Path | None,
+    *,
+    datasets: Any = None,
+    combined: bool | None = None,
+    as_zip: bool = False,
+    recover_gsb: bool = False,
+    gs_spectrum: Any = None,
+    em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
+    include_artifact: bool = False,
+    metadata: bool = False,
+    timestamp: str | None = None,
+    write_summary: bool = False,
+    directory: str | os.PathLike[str] | None = None,
+    fmt: str = "%.12g",
+) -> Path | tuple[Path, ...]:
+    """Export spectra for a joint fit (single wide multi-block CSV, folder of CSVs, or ``.zip``)."""
+    sub_fits = list(getattr(fit_obj, "datasets", []) or [])
+    if not sub_fits:
+        raise ValueError("joint fit has no dataset entries to export")
+    m_ds = len(sub_fits)
+    ts = _resolve_timestamp(fit_obj, timestamp)
+    kind = _spectra_kind(fit_obj)
+    stem, base_dir = _source_stem_and_dir(fit_obj, directory)
+
+    labels = list(_fit_attr(fit_obj, "labels", [f"dataset_{i + 1}" for i in range(m_ds)]))
+    if isinstance(datasets, (list, tuple)):
+        ds_seq = list(datasets)
+        if len(ds_seq) < m_ds:
+            ds_seq.extend([None] * (m_ds - len(ds_seq)))
+    else:
+        ds_seq = [datasets] * m_ds
+    gs_seq = _resolve_joint_ref_sequence(gs_spectrum, m_ds)
+    em_seq = _resolve_joint_ref_sequence(em_spectrum, m_ds)
+
+    want_zip = bool(as_zip) or (target is not None and target.suffix.lower() == ".zip")
+    if want_zip:
+        use_combined = False
+    elif combined is not None:
+        use_combined = bool(combined)
+    elif target is None:
+        use_combined = True
+    elif (target.exists() and target.is_dir()) or target.suffix == "":
+        use_combined = False
+    else:
+        use_combined = True
+
+    if use_combined:
+        out_path = target if target is not None else (base_dir / f"{stem}_{kind}_{ts}.csv")
+        if not out_path.suffix:
+            out_path = out_path.with_suffix(".csv")
+
+        all_headers: list[str] = []
+        all_cols: list[np.ndarray] = []
+
+        if (
+            str(_fit_attr(fit_obj, "spectra_mode", "")) == "shared"
+            and _fit_attr(fit_obj, "S", None) is not None
+        ):
+            sh_h, sh_c, _ = _build_spectra_table_columns(
+                fit_obj,
+                dataset=ds_seq[0] if ds_seq else None,
+                recover_gsb=recover_gsb,
+                gs_spectrum=gs_seq[0] if gs_seq else None,
+                em_spectrum=em_seq[0] if em_seq else None,
+                gs_scale=gs_scale,
+                em_scale=em_scale,
+                gs_method=gs_method,
+                gs_stoichiometry=gs_stoichiometry,
+                emissive_mask=emissive_mask,
+                apply_se_correction=apply_se_correction,
+                clip_negative=clip_negative,
+                allow_das=allow_das,
+                include_artifact=False,
+            )
+            all_headers.extend(f"[Shared] {h}" for h in sh_h)
+            all_cols.extend(sh_c)
+
+        used_labels: set[str] = set()
+        for d, sub in enumerate(sub_fits):
+            raw_lbl = _clean_csv_text(labels[d] if d < len(labels) else f"dataset_{d + 1}") or f"dataset_{d + 1}"
+            lbl = raw_lbl
+            if lbl in used_labels:
+                lbl = f"{lbl}_{d + 1}"
+            used_labels.add(lbl)
+            sub_h, sub_c, _ = _build_spectra_table_columns(
+                sub,
+                dataset=ds_seq[d],
+                recover_gsb=recover_gsb,
+                gs_spectrum=gs_seq[d],
+                em_spectrum=em_seq[d],
+                gs_scale=gs_scale,
+                em_scale=em_scale,
+                gs_method=gs_method,
+                gs_stoichiometry=gs_stoichiometry,
+                emissive_mask=emissive_mask,
+                apply_se_correction=apply_se_correction,
+                clip_negative=clip_negative,
+                allow_das=allow_das,
+                include_artifact=include_artifact,
+            )
+            all_headers.extend(f"[{lbl}] {h}" for h in sub_h)
+            all_cols.extend(sub_c)
+
+        comments = (
+            _metadata_comment_lines(fit_obj, ts, kind_title=f"Joint {kind} Spectra")
+            if metadata
+            else None
+        )
+        written = _write_padded_delimited_table(
+            out_path,
+            all_headers,
+            all_cols,
+            delimiter=_delimiter_for(out_path),
+            fmt=fmt,
+            comment_lines=comments,
+        )
+        if write_summary:
+            export_fit_summary(
+                fit_obj,
+                written.parent / f"{stem}_fit_summary_{ts}.txt",
+                dataset=datasets,
+                timestamp=ts,
+            )
+        logger.info("Exported joint %s spectra to %s", kind, written)
+        return written
+
+    def _write_separate(folder: Path) -> list[Path]:
+        folder.mkdir(parents=True, exist_ok=True)
+        written_files: list[Path] = []
+        if (
+            str(_fit_attr(fit_obj, "spectra_mode", "")) == "shared"
+            and _fit_attr(fit_obj, "S", None) is not None
+        ):
+            written_files.append(
+                _export_single_spectra(
+                    fit_obj,
+                    folder / f"{stem}_shared_{kind}_{ts}.csv",
+                    dataset=ds_seq[0] if ds_seq else None,
+                    recover_gsb=recover_gsb,
+                    gs_spectrum=gs_seq[0] if gs_seq else None,
+                    em_spectrum=em_seq[0] if em_seq else None,
+                    gs_scale=gs_scale,
+                    em_scale=em_scale,
+                    gs_method=gs_method,
+                    gs_stoichiometry=gs_stoichiometry,
+                    emissive_mask=emissive_mask,
+                    apply_se_correction=apply_se_correction,
+                    clip_negative=clip_negative,
+                    allow_das=allow_das,
+                    include_artifact=False,
+                    metadata=metadata,
+                    timestamp=ts,
+                    write_summary=False,
+                    fmt=fmt,
+                )
+            )
+        used_toks: set[str] = set()
+        for d, sub in enumerate(sub_fits):
+            raw_lbl = labels[d] if d < len(labels) else f"dataset_{d + 1}"
+            tok = _safe_label_token(raw_lbl, f"dataset_{d + 1}")
+            if tok in used_toks:
+                tok = f"{tok}_{d + 1}"
+            used_toks.add(tok)
+            written_files.append(
+                _export_single_spectra(
+                    sub,
+                    folder / f"{stem}_{tok}_{kind}_{ts}.csv",
+                    dataset=ds_seq[d],
+                    recover_gsb=recover_gsb,
+                    gs_spectrum=gs_seq[d],
+                    em_spectrum=em_seq[d],
+                    gs_scale=gs_scale,
+                    em_scale=em_scale,
+                    gs_method=gs_method,
+                    gs_stoichiometry=gs_stoichiometry,
+                    emissive_mask=emissive_mask,
+                    apply_se_correction=apply_se_correction,
+                    clip_negative=clip_negative,
+                    allow_das=allow_das,
+                    include_artifact=include_artifact,
+                    metadata=metadata,
+                    timestamp=ts,
+                    write_summary=False,
+                    fmt=fmt,
+                )
+            )
+        if write_summary:
+            written_files.append(
+                export_fit_summary(
+                    fit_obj,
+                    folder / f"{stem}_fit_summary_{ts}.txt",
+                    dataset=datasets,
+                    timestamp=ts,
+                )
+            )
+        return written_files
+
+    if want_zip:
+        zip_target = target if target is not None else (base_dir / f"{stem}_{kind}_{ts}.zip")
+        if zip_target.suffix.lower() != ".zip":
+            zip_target = zip_target.with_suffix(".zip")
+        with tempfile.TemporaryDirectory() as tmp:
+            files = _write_separate(Path(tmp))
+            return _pack_zip_archive(zip_target, files)
+
+    out_dir = target if target is not None else base_dir
+    return tuple(_write_separate(out_dir))
+
+
+def export_spectra(
+    fit_or_path: Any = None,
+    path_or_fit: Any = None,
+    *,
+    fit: Any = None,
+    path: str | os.PathLike[str] | None = None,
+    dataset: Any = None,
+    datasets: Any = None,
+    combined: bool | None = None,
+    as_zip: bool = False,
+    recover_gsb: bool = False,
+    S_abs: Any = None,
+    bleach_result: Any = None,
+    gs_spectrum: Any = None,
+    em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
+    include_artifact: bool = False,
+    metadata: bool = False,
+    timestamp: str | None = None,
+    write_summary: bool = False,
+    directory: str | os.PathLike[str] | None = None,
+    fmt: str = "%.12g",
+) -> Path | tuple[Path, ...]:
+    """Export fitted species-associated spectra (DAS, EAS, or SAS) to CSV.
+
+    Supports both single-dataset fits (:class:`~pyrate_ta.results.KineticFit`,
+    :class:`~pyrate_ta.io.LoadedFit`) and joint multi-dataset fits
+    (:class:`~pyrate_ta.results.JointGlobalFit`, :class:`~pyrate_ta.io.LoadedJointFit`).
+    For joint fits, exports either a single wide side-by-side multi-block CSV
+    (``combined=True``, default for ``.csv`` paths, blank-padded when probe
+    axes have different lengths), separate CSV files per dataset in a folder
+    (``combined=False``), or a ``.zip`` archive of separate CSV files
+    (``as_zip=True`` or ``.zip`` path).
+    """
+    fit_obj, target = _resolve_fit_and_path(
+        fit_or_path, path_or_fit, fit=fit, path=path, fn_name="export_spectra"
+    )
+    if hasattr(fit_obj, "datasets"):
+        return _export_joint_spectra(
+            fit_obj,
+            target,
+            datasets=datasets if datasets is not None else dataset,
+            combined=combined,
+            as_zip=as_zip,
+            recover_gsb=recover_gsb,
+            gs_spectrum=gs_spectrum,
+            em_spectrum=em_spectrum,
+            gs_scale=gs_scale,
+            em_scale=em_scale,
+            gs_method=gs_method,
+            gs_stoichiometry=gs_stoichiometry,
+            emissive_mask=emissive_mask,
+            apply_se_correction=apply_se_correction,
+            clip_negative=clip_negative,
+            allow_das=allow_das,
+            include_artifact=include_artifact,
+            metadata=metadata,
+            timestamp=timestamp,
+            write_summary=write_summary,
+            directory=directory,
+            fmt=fmt,
+        )
+    return _export_single_spectra(
+        fit_obj,
+        target,
+        dataset=dataset if dataset is not None else datasets,
+        recover_gsb=recover_gsb,
+        S_abs=S_abs,
+        bleach_result=bleach_result,
+        gs_spectrum=gs_spectrum,
+        em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        em_scale=em_scale,
+        gs_method=gs_method,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        apply_se_correction=apply_se_correction,
+        clip_negative=clip_negative,
+        allow_das=allow_das,
+        include_artifact=include_artifact,
+        metadata=metadata,
+        timestamp=timestamp,
+        write_summary=write_summary,
+        directory=directory,
+        fmt=fmt,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1636,6 +2237,144 @@ def export_surfaces(
 # --------------------------------------------------------------------------- #
 #           Complete Fit Bundle Export (Folder or Single .zip File)           #
 # --------------------------------------------------------------------------- #
+def _safe_label_token(label: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(label or "").strip()).strip("._-")
+    return cleaned or fallback
+
+
+def _export_joint_fit_results(
+    fit_obj: Any,
+    dir_target: Path | None,
+    *,
+    datasets: Any = None,
+    recover_gsb: bool = False,
+    normalise_concentrations: bool = False,
+    include_irf: bool = True,
+    include_artifact: bool = False,
+    include_surfaces: bool = True,
+    surface_format: str = "csv",
+    include_artifact_in_surfaces: bool = True,
+    weighted_residuals: bool = False,
+    as_zip: bool = False,
+    zip_path: str | os.PathLike[str] | None = None,
+    keep_files: bool = False,
+    stem_override: str | None = None,
+    metadata: bool = False,
+    timestamp: str | None = None,
+    fmt: str = "%.12g",
+) -> ExportedJointFitPaths:
+    ts = _resolve_timestamp(fit_obj, timestamp)
+    stem, out_dir, zip_target = _resolve_bundle_destination(
+        fit_obj,
+        dir_target,
+        ts=ts,
+        bundle_tag="joint_fit_results",
+        as_zip=bool(as_zip),
+        zip_path=zip_path,
+        stem_override=stem_override,
+    )
+    kind = _spectra_kind(fit_obj)
+    sub_fits = list(getattr(fit_obj, "datasets", []))
+    labels = list(_fit_attr(fit_obj, "labels", [f"dataset_{i + 1}" for i in range(len(sub_fits))]))
+    if isinstance(datasets, (list, tuple)):
+        ds_seq = list(datasets)
+    else:
+        ds_seq = [datasets] * len(sub_fits)
+
+    def _write_joint_bundle(folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        sum_p = export_fit_summary(
+            fit_obj,
+            folder / f"{stem}_joint_fit_summary_{ts}.txt",
+            dataset=datasets,
+            timestamp=ts,
+        )
+        all_files: list[Path] = [sum_p]
+
+        shared_p: Path | None = None
+        if str(_fit_attr(fit_obj, "spectra_mode", "")) == "shared" and _fit_attr(fit_obj, "S", None) is not None:
+            shared_p = _export_single_spectra(
+                fit_obj,
+                folder / f"{stem}_shared_{kind}_{ts}.csv",
+                dataset=ds_seq[0] if ds_seq else None,
+                recover_gsb=recover_gsb,
+                include_artifact=False,
+                metadata=metadata,
+                timestamp=ts,
+                write_summary=False,
+                fmt=fmt,
+            )
+            all_files.append(shared_p)
+
+        sub_paths: list[ExportedFitPaths] = []
+        used_tokens: set[str] = set()
+        for d, sub in enumerate(sub_fits):
+            raw_lbl = labels[d] if d < len(labels) else f"dataset_{d + 1}"
+            tok = _safe_label_token(raw_lbl, f"dataset_{d + 1}")
+            if tok in used_tokens:
+                tok = f"{tok}_{d + 1}"
+            used_tokens.add(tok)
+            sub_ds = ds_seq[d] if d < len(ds_seq) else None
+            sub_res = export_fit_results(
+                sub,
+                folder,
+                dataset=sub_ds,
+                recover_gsb=recover_gsb,
+                normalise_concentrations=normalise_concentrations,
+                include_irf=include_irf,
+                include_artifact=include_artifact,
+                include_surfaces=include_surfaces,
+                surface_format=surface_format,
+                include_artifact_in_surfaces=include_artifact_in_surfaces,
+                weighted_residuals=weighted_residuals,
+                as_zip=False,
+                stem_override=f"{stem}_{tok}",
+                metadata=metadata,
+                timestamp=ts,
+                fmt=fmt,
+            )
+            sub_paths.append(sub_res)
+            for p_item in (sub_res.spectra, sub_res.concentrations, sub_res.summary, sub_res.data, sub_res.fit, sub_res.residuals):
+                if p_item is not None:
+                    all_files.append(p_item)
+        return sum_p, shared_p, tuple(sub_paths), all_files
+
+    if zip_target is not None and not keep_files:
+        with tempfile.TemporaryDirectory() as tmp:
+            sum_p, shared_p, sub_paths, files = _write_joint_bundle(Path(tmp))
+            archive = _pack_zip_archive(zip_target, files)
+        rel_subs = tuple(
+            ExportedFitPaths(
+                spectra=Path(s.spectra.name),
+                concentrations=Path(s.concentrations.name),
+                summary=Path(s.summary.name),
+                timestamp=s.timestamp,
+                data=Path(s.data.name) if s.data is not None else None,
+                fit=Path(s.fit.name) if s.fit is not None else None,
+                residuals=Path(s.residuals.name) if s.residuals is not None else None,
+                archive=archive,
+            )
+            for s in sub_paths
+        )
+        return ExportedJointFitPaths(
+            summary=Path(sum_p.name),
+            shared_spectra=Path(shared_p.name) if shared_p is not None else None,
+            datasets=rel_subs,
+            timestamp=ts,
+            archive=archive,
+        )
+
+    sum_p, shared_p, sub_paths, files = _write_joint_bundle(out_dir)
+    archive = _pack_zip_archive(zip_target, files) if zip_target is not None else None
+    return ExportedJointFitPaths(
+        summary=sum_p,
+        shared_spectra=shared_p,
+        datasets=sub_paths,
+        timestamp=ts,
+        archive=archive,
+    )
+
+
 def export_fit_results(
     fit_or_dir: Any = None,
     dir_or_fit: Any = None,
@@ -1648,6 +2387,14 @@ def export_fit_results(
     bleach_result: Any = None,
     gs_spectrum: Any = None,
     em_spectrum: Any = None,
+    gs_scale: float | str | None = "auto",
+    em_scale: float | np.ndarray | str | None = "auto",
+    gs_method: str = "positivity",
+    gs_stoichiometry: Any = None,
+    emissive_mask: Any = None,
+    apply_se_correction: bool = True,
+    clip_negative: bool = False,
+    allow_das: bool = False,
     normalise_concentrations: bool = False,
     include_irf: bool = True,
     include_artifact: bool = False,
@@ -1682,6 +2429,27 @@ def export_fit_results(
     fit_obj, dir_target = _resolve_fit_and_path(
         fit_or_dir, dir_or_fit, fit=fit, path=directory, fn_name="export_fit_results"
     )
+    if hasattr(fit_obj, "datasets"):
+        return _export_joint_fit_results(
+            fit_obj,
+            dir_target,
+            datasets=dataset,
+            recover_gsb=bool(recover_gsb),
+            normalise_concentrations=normalise_concentrations,
+            include_irf=include_irf,
+            include_artifact=include_artifact,
+            include_surfaces=include_surfaces,
+            surface_format=surface_format,
+            include_artifact_in_surfaces=include_artifact_in_surfaces,
+            weighted_residuals=weighted_residuals,
+            as_zip=bool(as_zip),
+            zip_path=zip_path,
+            keep_files=keep_files,
+            stem_override=stem_override,
+            metadata=metadata,
+            timestamp=timestamp,
+            fmt=fmt,
+        )
     ts = _resolve_timestamp(fit_obj, timestamp)
     fmt_kind, surf_ext = _normalize_surface_format(surface_format)
     stem, out_dir, zip_target = _resolve_bundle_destination(
@@ -1713,6 +2481,14 @@ def export_fit_results(
         S_abs=S_abs,
         gs_spectrum=gs_spectrum,
         em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        em_scale=em_scale,
+        gs_method=gs_method,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        apply_se_correction=apply_se_correction,
+        clip_negative=clip_negative,
+        allow_das=allow_das,
     )
     bleach_res = bleach_result if bleach_result is not None else resolved_bleach
 

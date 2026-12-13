@@ -108,9 +108,13 @@ class KineticFit:
 
     # --- Phase 6: Ground state bleach / absolute spectra -------------------- #
     S_abs: np.ndarray | None = None
-    gs_scale: float | None = None
+    gs_scale: float | np.ndarray | None = None
+    em_scale: float | np.ndarray | None = None
     gs_source: str | None = None
+    a_min: float | None = None
     a_max: float | None = None
+    gs_stoichiometry: np.ndarray | None = None
+    bleach_method: str | None = None
 
     # --- reproducibility payload ------------------------------------------- #
     statistic: Any = None
@@ -282,6 +286,14 @@ class KineticFit:
         bleach_result: Any = None,
         gs_spectrum: Any = None,
         em_spectrum: Any = None,
+        gs_scale: float | str | None = "auto",
+        em_scale: float | np.ndarray | str | None = "auto",
+        gs_method: str = "positivity",
+        gs_stoichiometry: Any = None,
+        emissive_mask: Any = None,
+        apply_se_correction: bool = True,
+        clip_negative: bool = False,
+        allow_das: bool = False,
         include_artifact: bool = False,
         metadata: bool = False,
         timestamp: str | None = None,
@@ -301,6 +313,14 @@ class KineticFit:
             bleach_result=bleach_result,
             gs_spectrum=gs_spectrum,
             em_spectrum=em_spectrum,
+            gs_scale=gs_scale,
+            em_scale=em_scale,
+            gs_method=gs_method,
+            gs_stoichiometry=gs_stoichiometry,
+            emissive_mask=emissive_mask,
+            apply_se_correction=apply_se_correction,
+            clip_negative=clip_negative,
+            allow_das=allow_das,
             include_artifact=include_artifact,
             metadata=metadata,
             timestamp=timestamp,
@@ -455,6 +475,14 @@ class KineticFit:
         bleach_result: Any = None,
         gs_spectrum: Any = None,
         em_spectrum: Any = None,
+        gs_scale: float | str | None = "auto",
+        em_scale: float | np.ndarray | str | None = "auto",
+        gs_method: str = "positivity",
+        gs_stoichiometry: Any = None,
+        emissive_mask: Any = None,
+        apply_se_correction: bool = True,
+        clip_negative: bool = False,
+        allow_das: bool = False,
         normalise_concentrations: bool = False,
         include_irf: bool = True,
         include_artifact: bool = False,
@@ -482,6 +510,14 @@ class KineticFit:
             bleach_result=bleach_result,
             gs_spectrum=gs_spectrum,
             em_spectrum=em_spectrum,
+            gs_scale=gs_scale,
+            em_scale=em_scale,
+            gs_method=gs_method,
+            gs_stoichiometry=gs_stoichiometry,
+            emissive_mask=emissive_mask,
+            apply_se_correction=apply_se_correction,
+            clip_negative=clip_negative,
+            allow_das=allow_das,
             normalise_concentrations=normalise_concentrations,
             include_irf=include_irf,
             include_artifact=include_artifact,
@@ -497,6 +533,18 @@ class KineticFit:
             timestamp=timestamp,
             fmt=fmt,
         )
+
+    def to_python_script(self, dataset=None, **kwargs) -> str:
+        """Generate a standalone executable Python script reproducing this fit."""
+        from ..io.script_export import to_python_script
+
+        return to_python_script(self, dataset=dataset, **kwargs)
+
+    def export_script(self, path, dataset=None, **kwargs):
+        """Write a reproducible Python script for this fit to ``path``."""
+        from ..io.script_export import export_python_script
+
+        return export_python_script(self, path, dataset=dataset, **kwargs)
 
 
 @dataclass

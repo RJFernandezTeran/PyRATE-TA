@@ -1517,3 +1517,157 @@ def test_pyrate_main_window_has_multi_size_icon_and_win32_handles():
 
 
 
+
+def test_gsb_interactive_controls_and_parallel_guard():
+    """GSBOptionsWidget toggles with GSBRecoveryCheckBox, manual scale updates S_abs, and Parallel disables GSB."""
+    _require_qt()
+    import numpy as np
+    import pymorgan as pm
+    from PyQt6.QtWidgets import QApplication
+
+    import pyrate_ta as pr
+    from pyrate_ta.gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        t = np.concatenate([np.linspace(-0.5, 0.5, 8), np.geomspace(0.6, 500.0, 40)])
+        probe = np.linspace(440.0, 660.0, 35)
+        gs = np.exp(-0.5 * ((probe - 510.0) / 20.0) ** 2)
+        s1 = 0.8 * np.exp(-0.5 * ((probe - 570.0) / 25.0) ** 2) - 0.5 * gs
+        s2 = 0.6 * np.exp(-0.5 * ((probe - 600.0) / 25.0) ** 2) - 0.5 * gs
+        model = pr.make_model("Sequential", 2, irf_fwhm=0.25)
+        C = model.concentrations(t, taus=[5.0, 120.0])
+        D = C @ np.column_stack([s1, s2]).T
+        ds = pm.Dataset1D(
+            D[:, :, None],
+            t,
+            probe,
+            {"unitsT_ltx": "ps", "unitsL_lbl": "Wavelength", "unitsL_ltx": "nm"},
+        )
+        ds.gs_spectrum = gs
+        win.dataset = ds
+        win._set_dataset_widgets_enabled(True)
+        win.fit_result = pr.fit_global(ds, taus=[5.0, 120.0], irf_fwhm=0.25, model_type="Sequential")
+        win._sync_gsb_controls("Sequential")
+
+        # Initially hidden when unchecked
+        assert win.GSBRecoveryCheckBox.isEnabled() is True
+        assert win.GSBOptionsWidget.isVisibleTo(win) is False
+
+        # Toggling GSBRecoveryCheckBox reveals controls and populates auto alpha
+        win.GSBRecoveryCheckBox.setChecked(True)
+        app.processEvents()
+        assert win.GSBOptionsWidget.isVisibleTo(win) is True
+        resolved_auto = win._resolved_species_spectra_data(recover_gsb=True)
+        assert resolved_auto is not None
+        alpha_auto = float(resolved_auto[6].gs_scale)
+        assert np.isclose(win.GSBScaleSpinBox.value(), alpha_auto, rtol=1e-3)
+
+        # Manual spinbox edit switches mode to Manual (index 2) and scales S_abs
+        win.GSBScaleSpinBox.setValue(alpha_auto + 0.5)
+        app.processEvents()
+        assert win.GSBModeComboBox.currentIndex() == 2
+        resolved_man = win._resolved_species_spectra_data(recover_gsb=True)
+        assert np.isclose(float(resolved_man[6].gs_scale), alpha_auto + 0.5, rtol=1e-4)
+        assert np.allclose(resolved_man[1], resolved_auto[1] + 0.5 * gs[:, None], atol=1e-5)
+
+        # Auto button switches back to Positivity (index 0)
+        win.GSBAutoScaleButton.click()
+        app.processEvents()
+        assert win.GSBModeComboBox.currentIndex() == 0
+
+        # Switching to Parallel disables GSB recovery and hides options
+        win.ParallelButton.setChecked(True)
+        app.processEvents()
+        assert win.GSBRecoveryCheckBox.isEnabled() is False
+        assert win.GSBOptionsWidget.isVisibleTo(win) is False
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_gui_python_script_export_and_clipboard(tmp_path, ui_names):
+    """File -> Export/Copy Python script actions follow fit/LDA state and emit valid Python."""
+    _require_qt()
+    import ast
+
+    import numpy as np
+    import pymorgan as pm
+    from PyQt6.QtWidgets import QApplication
+
+    import pyrate_ta as pr
+    from pyrate_ta.fit.lda import solve_lda
+    from pyrate_ta.gui.main_window import MainWindow
+
+    assert "actionExportPythonScript" in ui_names
+    assert "actionCopyPythonScript" in ui_names
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        # Initially disabled until a fit or LDA result exists
+        assert win.actionExportPythonScript.isEnabled() is False
+        assert win.actionCopyPythonScript.isEnabled() is False
+
+        t = np.concatenate([np.linspace(-0.5, 0.5, 8), np.geomspace(0.6, 300.0, 25)])
+        probe = np.linspace(450.0, 650.0, 20)
+        model = pr.make_model("Sequential", 2, irf_fwhm=0.25)
+        C = model.concentrations(t, taus=[4.0, 80.0])
+        S = np.column_stack([
+            np.exp(-0.5 * ((probe - 500.0) / 20.0) ** 2),
+            np.exp(-0.5 * ((probe - 570.0) / 25.0) ** 2),
+        ])
+        ds_tmp = pm.Dataset1D((C @ S.T)[:, :, None], t, probe, {"unitsT_ltx": "ps", "unitsL_ltx": "nm"})
+        pdat_path = tmp_path / "gui_script.pdat"
+        pm.export_pdat(ds_tmp, pdat_path)
+
+        win.load_path(str(pdat_path))
+        assert win.actionExportPythonScript.isEnabled() is False
+
+        # Set a fit result on tab 0
+        win.FittingTabWidget.setCurrentIndex(0)
+        win.fit_result = pr.fit_global(win.dataset, taus=[3.0, 60.0], irf_fwhm=0.25, model_type="Sequential")
+        win._show_fit_result()
+        app.processEvents()
+
+        assert win.actionExportPythonScript.isEnabled() is True
+        assert win.actionCopyPythonScript.isEnabled() is True
+
+        # Copy to clipboard produces valid Python
+        copied = win.copy_python_script_to_clipboard()
+        assert copied is not None
+        ast.parse(copied)
+        assert QApplication.clipboard().text() == copied
+        assert "pr.fit_global(" in copied
+
+        # Save to .py file
+        out_py = win.export_python_script_dialog(tmp_path / "exported_fit.py")
+        assert out_py is not None and out_py.exists()
+        ast.parse(out_py.read_text(encoding="utf-8"))
+
+        # Switching to LDA tab with no LDA result disables actions
+        win.FittingTabWidget.setCurrentIndex(1)
+        app.processEvents()
+        assert win.actionExportPythonScript.isEnabled() is False
+        assert win.actionCopyPythonScript.isEnabled() is False
+
+        # Setting an LDA result enables actions and generates solve_lda script
+        win.lda_result = solve_lda(win.dataset, n_taus=14, tau_range=(0.5, 300.0), irf_fwhm=0.25)
+        win._set_lda_widgets_enabled(True)
+        app.processEvents()
+        assert win.actionExportPythonScript.isEnabled() is True
+        assert win.actionCopyPythonScript.isEnabled() is True
+        lda_script = win.copy_python_script_to_clipboard()
+        assert lda_script is not None and "solve_lda(" in lda_script
+        ast.parse(lda_script)
+
+        # Returning to tab 0 and resetting fit disables actions
+        win.FittingTabWidget.setCurrentIndex(0)
+        win._reset_fit()
+        app.processEvents()
+        assert win.actionExportPythonScript.isEnabled() is False
+        assert win.actionCopyPythonScript.isEnabled() is False
+    finally:
+        win.close()
+        app.processEvents()

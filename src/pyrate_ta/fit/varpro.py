@@ -53,7 +53,7 @@ def _weights_are_delay_only(w) -> bool:
     return bool(np.all(np.abs(w - first) <= _UNIFORM_TOL * scale))
 
 
-def solve_amplitudes(C, D, weights=None):
+def solve_amplitudes(C, D, weights=None, *, warn_rank_deficient: bool = True):
     """Least-squares component spectra ``S`` of shape ``[Np, Nc]``.
 
     Parameters
@@ -66,6 +66,8 @@ def solve_amplitudes(C, D, weights=None):
         ``1/sigma`` weights, either ``(Nd, Np)`` per point, ``(Nd,)`` per delay,
         or ``None`` for an unweighted solve. Zero weights drop a point from the
         fit without changing the matrix shapes.
+    warn_rank_deficient : bool, default True
+        Log an info message if ``C`` is rank deficient.
 
     Returns
     -------
@@ -85,8 +87,19 @@ def solve_amplitudes(C, D, weights=None):
     if not np.all(np.isfinite(C)):
         raise ValueError("C contains non-finite values; the model did not evaluate cleanly")
 
+    active_cols = np.any(np.abs(C) > 0, axis=0)
+    if not np.any(active_cols):
+        return np.zeros((D.shape[1], C.shape[1]), dtype=float)
+    if not np.all(active_cols):
+        S_act = solve_amplitudes(
+            C[:, active_cols], D, weights, warn_rank_deficient=warn_rank_deficient
+        )
+        S_full = np.zeros((D.shape[1], C.shape[1]), dtype=float)
+        S_full[:, active_cols] = S_act
+        return S_full
+
     if weights is None:
-        return _solve_unweighted(C, D)
+        return _solve_unweighted(C, D, warn_rank_deficient=warn_rank_deficient)
 
     w = np.asarray(weights, dtype=float)
     if w.ndim == 1:
@@ -100,16 +113,18 @@ def solve_amplitudes(C, D, weights=None):
     D = np.where(w > 0, np.nan_to_num(D, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
 
     if w.shape[1] == 1 or _weights_are_delay_only(w):
-        return _solve_unweighted(w[:, :1] * C, w[:, :1] * D)
+        return _solve_unweighted(
+            w[:, :1] * C, w[:, :1] * D, warn_rank_deficient=warn_rank_deficient
+        )
     return _solve_per_pixel(C, D, w)
 
 
-def _solve_unweighted(C, D):
+def _solve_unweighted(C, D, *, warn_rank_deficient: bool = True):
     """One least-squares solve for every pixel at once."""
     from scipy.linalg import lstsq
 
     S_T, _, rank, _ = lstsq(C, D, lapack_driver="gelsd")
-    if rank < C.shape[1]:
+    if warn_rank_deficient and rank < C.shape[1]:
         logger.info(
             "Concentration matrix is rank deficient (rank %d < %d components): the "
             "amplitudes are not uniquely determined. Consider fewer components.",
@@ -148,7 +163,7 @@ def _solve_per_pixel(C, D, w):
     return S
 
 
-def project(C, D, weights=None):
+def project(C, D, weights=None, *, warn_rank_deficient: bool = True):
     """Amplitudes and residuals in one step.
 
     Returns
@@ -161,5 +176,5 @@ def project(C, D, weights=None):
     """
     C = np.atleast_2d(np.asarray(C, dtype=float))
     D = np.atleast_2d(np.asarray(D, dtype=float))
-    S = solve_amplitudes(C, D, weights)
+    S = solve_amplitudes(C, D, weights, warn_rank_deficient=warn_rank_deficient)
     return S, D - C @ S.T

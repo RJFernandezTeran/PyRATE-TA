@@ -325,3 +325,15 @@ class LDAResult:
 
         logger.info(f"Saved LDA map to PDAT: {pdat_path}")
         return pdat_path
+
+    def to_python_script(self, dataset=None, **kwargs) -> str:
+        """Generate a standalone executable Python script reproducing this LDA run."""
+        from ..io.script_export import to_python_script
+
+        return to_python_script(self, dataset=dataset, **kwargs)
+
+    def export_script(self, path, dataset=None, **kwargs):
+        """Write a reproducible Python script for this LDA run to ``path``."""
+        from ..io.script_export import export_python_script
+
+        return export_python_script(self, path, dataset=dataset, **kwargs)

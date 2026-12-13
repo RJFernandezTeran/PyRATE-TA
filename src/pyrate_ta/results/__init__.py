@@ -40,5 +40,18 @@ Planned contents
 from __future__ import annotations
 
 from .fits import GlobalFit, KineticFit, TargetFit, covariance_from_jacobian
+from .joint_fits import (
+    JointGlobalFit,
+    JointTargetFit,
+    sandwich_covariance_from_jacobian,
+)
 
-__all__ = ["KineticFit", "GlobalFit", "TargetFit", "covariance_from_jacobian"]
+__all__ = [
+    "KineticFit",
+    "GlobalFit",
+    "TargetFit",
+    "JointGlobalFit",
+    "JointTargetFit",
+    "covariance_from_jacobian",
+    "sandwich_covariance_from_jacobian",
+]

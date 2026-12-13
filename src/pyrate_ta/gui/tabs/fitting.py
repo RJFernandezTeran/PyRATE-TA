@@ -437,6 +437,12 @@ class FitTabMixin:
             logger.debug("loading the fit session failed", exc_info=True)
             QMessageBox.critical(self, "Could not open", str(exc))
             return
+        if isinstance(loaded, pr.LoadedJointFit):
+            logger.info("%s", loaded.summary())
+            self.statusBar().showMessage(f"Opened joint session {loaded!r}", 8000)
+            if hasattr(self, "open_joint_fit_dialog"):
+                self.open_joint_fit_dialog(loaded_joint_fit=loaded)
+            return
         logger.info("%s", loaded.summary())
         QMessageBox.information(self, "Fit session", loaded.summary())
         self.statusBar().showMessage(f"Opened {loaded!r}", 8000)
@@ -452,8 +458,11 @@ class FitTabMixin:
 
     def _active_gsb_recovery_for_export(self):
         """Return ``(species_ds, s_abs, bleach_res, want_gsb)`` matching GUI state."""
+        fit = getattr(self, "fit_result", None)
         gsb_chk = getattr(self, "GSBRecoveryCheckBox", None)
         want_gsb = bool(gsb_chk is not None and gsb_chk.isChecked())
+        if fit is not None and str(getattr(fit, "model_type", "")).lower().startswith("parallel"):
+            want_gsb = False
         species_ds = self._species_dataset() if self.dataset is not None else None
         if not want_gsb or self.dataset is None:
             return species_ds, None, None, want_gsb
@@ -500,6 +509,7 @@ class FitTabMixin:
                 dataset=ds_ref,
                 recover_gsb=want_gsb and (s_abs is None),
                 S_abs=s_abs,
+                bleach_result=bleach_res,
                 timestamp=ts,
             )
             suffix_tag = f"_{kind}_{ts}"
@@ -839,6 +849,8 @@ class FitTabMixin:
                 widget.setEnabled(True)
                 widget.setToolTip(_TOOLTIPS.get(name, ""))
         self._update_species_button()
+        if hasattr(self, "_sync_gsb_controls"):
+            self._sync_gsb_controls(str(fit.model_type))
 
         self._write_fitted_lifetimes(fit)
         if getattr(self, "_render_timer", None) is not None and self._render_timer.isActive():
@@ -860,6 +872,8 @@ class FitTabMixin:
             )
         if pr.get_settings().open_scheme_after_fit:
             self._popout_scheme()
+        if hasattr(self, "_sync_script_export_actions"):
+            self._sync_script_export_actions()
 
     def _update_species_button(self):
         """Name the spectra button after the model's own spectra.
@@ -939,26 +953,27 @@ class FitTabMixin:
             gsb_chk = getattr(self, "GSBRecoveryCheckBox", None)
             recover_gsb = gsb_chk.isChecked() if gsb_chk is not None else False
 
-        if not recover_gsb:
+        if not recover_gsb or str(modelType).strip().lower().startswith("parallel"):
             return species_ds, S_raw, Taus, TauErr, isFixTau, modelType, None, None, None
 
         full_probe = np.asarray(self.dataset.probe, dtype=float)
+        probe_order = np.argsort(full_probe)
+
+        def _interp_to_fit(arr_full):
+            arr = np.asarray(arr_full, dtype=float).ravel()
+            if len(arr) == Np_fit and np.allclose(full_probe, fit_probe):
+                return arr
+            return np.interp(
+                fit_probe, full_probe[probe_order], arr[probe_order], left=0.0, right=0.0
+            )
 
         gs_spec = None
         if getattr(self.dataset, "gs_spectrum", None) is not None:
-            gs_full = np.asarray(self.dataset.gs_spectrum, dtype=float)
-            if len(gs_full) == Np_fit and np.allclose(full_probe, fit_probe):
-                gs_spec = gs_full
-            else:
-                gs_spec = np.interp(fit_probe, full_probe, gs_full, left=0.0, right=0.0)
+            gs_spec = _interp_to_fit(self.dataset.gs_spectrum)
 
         em_spec = None
         if getattr(self.dataset, "em_spectrum", None) is not None:
-            em_full = np.asarray(self.dataset.em_spectrum, dtype=float)
-            if len(em_full) == Np_fit and np.allclose(full_probe, fit_probe):
-                em_spec = em_full
-            else:
-                em_spec = np.interp(fit_probe, full_probe, em_full, left=0.0, right=0.0)
+            em_spec = _interp_to_fit(self.dataset.em_spectrum)
 
         # Fallback to early-time negative transient signal if no reference spectra were loaded
         if (gs_spec is None or not np.any(gs_spec > 0)) and (em_spec is None or not np.any(em_spec > 0)):
@@ -966,26 +981,83 @@ class FitTabMixin:
             t_arr = np.asarray(self.dataset.delays, dtype=float)
             t_pos = t_arr > 0
             early_D_full = Z_mat[t_pos, :][0, :] if np.sum(t_pos) > 0 else Z_mat[0, :]
-            if len(early_D_full) == Np_fit and np.allclose(full_probe, fit_probe):
-                early_D = early_D_full
-            else:
-                early_D = np.interp(fit_probe, full_probe, early_D_full, left=0.0, right=0.0)
+            early_D = _interp_to_fit(early_D_full)
             est_gs = np.maximum(0.0, -early_D)
             if np.any(est_gs > 0):
                 gs_spec = est_gs
+
+        units = getattr(species_ds, "units", None) or {}
+        probe_unit = units.get("unitsL_ltx") if isinstance(units, dict) else None
+        if not probe_unit:
+            probe_unit = (getattr(fit, "settings", None) or {}).get("probe_unit")
+
+        mode_combo = getattr(self, "GSBModeComboBox", None)
+        mode_idx = int(mode_combo.currentIndex()) if mode_combo is not None else 0
+        if mode_idx == 2:
+            spin = getattr(self, "GSBScaleSpinBox", None)
+            gs_scale_arg: float | str = float(spin.value()) if spin is not None else "auto"
+            method_arg = "positivity"
+        elif mode_idx == 1:
+            gs_scale_arg = "auto"
+            method_arg = "smoothness"
+        else:
+            gs_scale_arg = "auto"
+            method_arg = "positivity"
+
+        se_chk = getattr(self, "GSBSEConvertCheckBox", None)
+        apply_se = bool(se_chk.isChecked()) if se_chk is not None else True
+        clip_chk = getattr(self, "GSBClipNegativeCheckBox", None)
+        clip_neg = bool(clip_chk.isChecked()) if clip_chk is not None else False
 
         from ...fit.groundstate import compute_absolute_spectra
 
         bleach_res = compute_absolute_spectra(
             S_raw,
             gs_spectrum=gs_spec,
+            gs_scale=gs_scale_arg,
             em_spectrum=em_spec,
-            gs_scale="auto",
             em_scale="auto",
+            probe=fit_probe,
+            probe_unit=probe_unit,
+            apply_se_correction=apply_se,
+            method=method_arg,
+            clip_negative=clip_neg,
+            model_type=str(modelType),
         )
         S_to_plot = bleach_res.S_abs
+        self._sync_gsb_readouts(bleach_res, manual_mode=(mode_idx == 2))
 
         return species_ds, S_to_plot, Taus, TauErr, isFixTau, modelType, bleach_res, gs_spec, em_spec
+
+    def _sync_gsb_readouts(self, bleach_res, *, manual_mode: bool = False) -> None:
+        """Update GSB spinbox, slider, and info label without triggering re-renders."""
+        gs_val = (
+            float(np.max(bleach_res.gs_scale))
+            if np.ndim(bleach_res.gs_scale) > 0
+            else float(bleach_res.gs_scale)
+        )
+        spin = getattr(self, "GSBScaleSpinBox", None)
+        if spin is not None and not manual_mode:
+            spin.blockSignals(True)
+            spin.setValue(gs_val)
+            spin.blockSignals(False)
+
+        slider = getattr(self, "GSBScaleSlider", None)
+        slider_max = max(3.0 * max(float(bleach_res.a_min), 0.05), gs_val * 1.25, 1.0)
+        self._gsb_slider_max = slider_max
+        if slider is not None and not manual_mode:
+            pos = int(round((gs_val / slider_max) * max(slider.maximum(), 1)))
+            slider.blockSignals(True)
+            slider.setValue(max(0, min(slider.maximum(), pos)))
+            slider.blockSignals(False)
+
+        info = getattr(self, "GSBInfoLabel", None)
+        if info is not None:
+            txt = f"α = {gs_val:.4g} (min {bleach_res.a_min:.4g})"
+            if bleach_res.has_em and bleach_res.em_scale is not None:
+                em_arr = np.atleast_1d(np.asarray(bleach_res.em_scale, dtype=float))
+                txt += " | β = [" + ", ".join(f"{v:.3g}" for v in em_arr) + "]"
+            info.setText(txt)
 
     def _resolved_ss_overlays(self, species_ds, bleach_res=None, gs_spec=None, em_spec=None):
         """Return ``(abs_overlay, em_overlay)`` dicts when steady-state plotting is enabled."""
@@ -1213,9 +1285,13 @@ class FitTabMixin:
                 widget.setEnabled(False)
                 widget.setToolTip("No fit result yet")
         self._update_species_button()
+        if hasattr(self, "_sync_gsb_controls"):
+            self._sync_gsb_controls(self.model_type() if hasattr(self, "model_type") else None)
         if hasattr(self, "_reset_tables"):
             self._reset_tables()
         self.render_all()
+        if hasattr(self, "_sync_script_export_actions"):
+            self._sync_script_export_actions()
         self.statusBar().showMessage("Fit discarded and parameters reset", 3000)
 
 
@@ -1253,6 +1329,8 @@ class FitTabMixin:
 
     def _on_fitting_tab_changed(self, *_args):
         """Sync Explorer overlays, limit status and species spectra when switching tabs."""
+        if hasattr(self, "_sync_script_export_actions"):
+            self._sync_script_export_actions()
         if self.dataset is None:
             return
         if hasattr(self, "statusBar") and self.statusBar():

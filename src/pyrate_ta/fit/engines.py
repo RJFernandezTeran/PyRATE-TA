@@ -105,12 +105,31 @@ def _finalise(
 
     C = model.concentrations(problem.t, taus=taus, t0=t0, irf_fwhm=irf)
 
-    sign_mask = (extra or {}).pop("sign_mask", None) if extra else None
-    ground_state = (extra or {}).pop("ground_state", None) if extra else None
+    extra_dict = dict(extra or {})
+    sign_mask = extra_dict.pop("sign_mask", None)
+    ground_state = extra_dict.pop("ground_state", None)
+    em_spectrum = extra_dict.pop("em_spectrum", None)
+    gs_scale = extra_dict.pop("gs_scale", "auto")
+    gs_stoichiometry = extra_dict.pop("gs_stoichiometry", None)
+    emissive_mask = extra_dict.pop("emissive_mask", None)
+    gs_method = extra_dict.pop("gs_method", "positivity")
+    clip_negative = bool(extra_dict.pop("clip_negative", False))
+    gsb_constraint = extra_dict.pop("gsb_constraint", None)
+    allow_das = bool(extra_dict.pop("allow_das", False))
 
-    if sign_mask is not None:
+    if gsb_constraint is not None:
+        from .constrained import solve_amplitudes_gsb_constrained
+
+        S, R, _ = solve_amplitudes_gsb_constrained(
+            C, problem.D, gsb_constraint, weights=outcome.weights.w, sign_mask=sign_mask
+        )
+    elif sign_mask is not None:
         from .constrained import solve_amplitudes_constrained
-        S = solve_amplitudes_constrained(C, problem.D, outcome.weights.w, sign_mask=sign_mask)
+
+        mask_arr = np.asarray(sign_mask, dtype=int).ravel()
+        if mask_arr.size < C.shape[1]:
+            mask_arr = np.concatenate([mask_arr, np.zeros(C.shape[1] - mask_arr.size, dtype=int)])
+        S = solve_amplitudes_constrained(C, problem.D, outcome.weights.w, sign_mask=mask_arr)
         R = problem.D - C @ S.T
     else:
         S, R = varpro.project(C, problem.D, outcome.weights.w)
@@ -118,20 +137,40 @@ def _finalise(
     if permutation is not None:
         logger.info("Components sorted by lifetime; spectra reordered to match.")
 
-    res_extra = dict(extra or {})
-    res_extra.pop("sign_mask", None)
-    res_extra.pop("ground_state", None)
-
-    if ground_state is not None:
+    res_extra = extra_dict
+    if ground_state is not None or em_spectrum is not None:
         from .groundstate import compute_absolute_spectra
-        gs_spectrum = np.asarray(ground_state, dtype=float)
-        S_abs, gs_scale, a_max = compute_absolute_spectra(S, gs_spectrum)
-        res_extra.update({
-            "S_abs": S_abs,
-            "gs_scale": gs_scale,
-            "a_max": a_max,
-            "gs_source": "supplied",
-        })
+
+        n_kin = int(model.n_components)
+        S_kin = np.asarray(S, dtype=float)[:, :n_kin]
+        gs_arr = None if ground_state is None else np.asarray(ground_state, dtype=float)
+        em_arr = None if em_spectrum is None else np.asarray(em_spectrum, dtype=float)
+        bleach_res = compute_absolute_spectra(
+            S_kin,
+            gs_spectrum=gs_arr,
+            f=gs_stoichiometry,
+            gs_scale=gs_scale,
+            em_spectrum=em_arr,
+            probe=problem.probe,
+            probe_unit=problem.probe_unit,
+            emissive_mask=emissive_mask,
+            method=gs_method,
+            clip_negative=clip_negative,
+            model_type=str(model.model_type),
+            allow_das=allow_das,
+        )
+        res_extra.update(
+            {
+                "S_abs": bleach_res.S_abs,
+                "gs_scale": bleach_res.gs_scale,
+                "em_scale": bleach_res.em_scale,
+                "a_min": bleach_res.a_min,
+                "a_max": bleach_res.a_max,
+                "gs_source": "supplied",
+                "gs_stoichiometry": bleach_res.f,
+                "bleach_method": bleach_res.method,
+            }
+        )
 
     result = result_class(
         taus=np.asarray(taus, dtype=float),
@@ -169,6 +208,8 @@ def _finalise(
             "probe_unit": problem.probe_unit,
             "probe_label": problem.probe_label,
             "signal_unit": problem.signal_unit,
+            "data_type": problem.meta.get("data_type"),
+            **({"constrain_esa_positive": True} if gsb_constraint is not None else {}),
         },
         **res_extra,
     )
@@ -228,6 +269,90 @@ def _as_problem(
     )
 
 
+def _align_spectrum_to_problem(spec, data, problem):
+    """Align an optional 1D reference spectrum to ``problem.probe``."""
+    if spec is None:
+        return None
+    arr = np.asarray(spec, dtype=float).ravel()
+    if problem.probe is None or arr.size == problem.probe.size:
+        return arr
+    if is_dataset(data):
+        full_probe = np.asarray(data.probe, dtype=float).ravel()
+        if arr.size == full_probe.size:
+            order = np.argsort(full_probe)
+            return np.interp(
+                problem.probe, full_probe[order], arr[order], left=0.0, right=0.0
+            )
+    raise ValueError(
+        f"Reference spectrum length ({arr.size}) does not match fitted probe length ({problem.probe.size})"
+    )
+
+
+def _prepare_gsb_and_constraints(
+    model,
+    data,
+    problem,
+    *,
+    sign_mask=None,
+    ground_state=None,
+    em_spectrum=None,
+    gs_scale="auto",
+    gs_stoichiometry=None,
+    emissive_mask=None,
+    gs_method: str = "positivity",
+    constrain_esa_positive: bool = False,
+    clip_negative: bool = False,
+    allow_das: bool = False,
+):
+    """Build driver constraint kwargs and ``_finalise`` extra payload."""
+    gs_aligned = _align_spectrum_to_problem(ground_state, data, problem)
+    em_aligned = _align_spectrum_to_problem(em_spectrum, data, problem)
+
+    gsb_constraint = None
+    if constrain_esa_positive:
+        if str(model.model_type).strip().lower().startswith("parallel") and not allow_das:
+            raise ValueError(
+                "constrain_esa_positive=True applies to species spectra (Sequential/Target), not Parallel DAS."
+            )
+        if gs_aligned is None:
+            raise ValueError("constrain_esa_positive=True requires ground_state to be provided.")
+        if gs_scale is None or isinstance(gs_scale, str) or np.ndim(gs_scale) != 0:
+            raise ValueError(
+                "constrain_esa_positive=True requires a fixed numeric scalar gs_scale "
+                "(e.g. from actinometry or an initial estimate)."
+            )
+        alpha = float(gs_scale)
+        if alpha < 0 or not np.isfinite(alpha):
+            raise ValueError(f"gs_scale must be finite and >= 0, got {gs_scale!r}")
+
+        from .constrained import GSBConstraint
+
+        gsb_constraint = GSBConstraint(
+            gs_spectrum=gs_aligned,
+            alpha=alpha,
+            f=gs_stoichiometry,
+            n_artifact=int(model.n_artifact),
+        )
+
+    driver_constraints = {
+        "sign_mask": sign_mask,
+        "gsb_constraint": gsb_constraint,
+    }
+    finalise_extra = {
+        "sign_mask": sign_mask,
+        "gsb_constraint": gsb_constraint,
+        "ground_state": gs_aligned,
+        "em_spectrum": em_aligned,
+        "gs_scale": gs_scale,
+        "gs_stoichiometry": gs_stoichiometry,
+        "emissive_mask": emissive_mask,
+        "gs_method": gs_method,
+        "clip_negative": bool(clip_negative),
+        "allow_das": bool(allow_das),
+    }
+    return driver_constraints, finalise_extra
+
+
 def fit_global(
     data,
     t=None,
@@ -246,6 +371,16 @@ def fit_global(
     probe_range=None,
     t_min: float | None = None,
     sigma=None,
+    sign_mask=None,
+    ground_state=None,
+    em_spectrum=None,
+    gs_scale="auto",
+    gs_stoichiometry=None,
+    emissive_mask=None,
+    gs_method: str = "positivity",
+    constrain_esa_positive: bool = False,
+    clip_negative: bool = False,
+    allow_das: bool = False,
     **driver_kwargs,
 ) -> GlobalFit:
     """Global analysis of a dataset: shared lifetimes, one spectrum per component.
@@ -319,6 +454,21 @@ def fit_global(
         coherent_artifact=bool(coherent_artifact),
     )
     p0 = None if taus is None else model.pack(taus, t0, irf_fwhm)
+    driver_constraints, finalise_extra = _prepare_gsb_and_constraints(
+        model,
+        data,
+        problem,
+        sign_mask=sign_mask,
+        ground_state=ground_state,
+        em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        gs_method=gs_method,
+        constrain_esa_positive=constrain_esa_positive,
+        clip_negative=clip_negative,
+        allow_das=allow_das,
+    )
 
     outcome = run_fit(
         model,
@@ -328,10 +478,11 @@ def fit_global(
         use_weights=bool(use_weights),
         noise_source=problem.noise_source,
         p0=p0,
+        **driver_constraints,
         **driver_kwargs,
     )
     cite("vanstokkum2004")
-    return _finalise(model, outcome, problem, result_class=GlobalFit, sort=True)
+    return _finalise(model, outcome, problem, result_class=GlobalFit, sort=True, extra=finalise_extra)
 
 
 def preview_global(
@@ -428,6 +579,7 @@ def preview_global(
             "probe_unit": problem.probe_unit,
             "probe_label": problem.probe_label,
             "signal_unit": problem.signal_unit,
+            "data_type": problem.meta.get("data_type"),
             "preview": True,
         },
     )
@@ -452,6 +604,15 @@ def fit_target(
     probe_range=None,
     t_min: float | None = None,
     sigma=None,
+    sign_mask=None,
+    ground_state=None,
+    em_spectrum=None,
+    gs_scale="auto",
+    gs_stoichiometry=None,
+    emissive_mask=None,
+    gs_method: str = "positivity",
+    constrain_esa_positive: bool = False,
+    clip_negative: bool = False,
     **driver_kwargs,
 ) -> TargetFit:
     """Target analysis over a compartmental scheme; the spectra are SAS.
@@ -504,6 +665,21 @@ def fit_target(
         coherent_artifact=bool(coherent_artifact),
     )
     p0 = None if taus is None else model.pack(taus, t0, irf_fwhm)
+    driver_constraints, finalise_extra = _prepare_gsb_and_constraints(
+        model,
+        data,
+        problem,
+        sign_mask=sign_mask,
+        ground_state=ground_state,
+        em_spectrum=em_spectrum,
+        gs_scale=gs_scale,
+        gs_stoichiometry=gs_stoichiometry,
+        emissive_mask=emissive_mask,
+        gs_method=gs_method,
+        constrain_esa_positive=constrain_esa_positive,
+        clip_negative=clip_negative,
+        allow_das=False,
+    )
 
     outcome = run_fit(
         model,
@@ -513,6 +689,7 @@ def fit_target(
         use_weights=bool(use_weights),
         noise_source=problem.noise_source,
         p0=p0,
+        **driver_constraints,
         **driver_kwargs,
     )
     cite("vanstokkum2004")
@@ -520,19 +697,22 @@ def fit_target(
     fitted_taus, _, _ = model.unpack(outcome.params)
     K = model.rate_matrix(fitted_taus)
     lam = np.sort(np.real(eigen_decomposition(K)[0]))
+    finalise_extra.update(
+        {
+            "scheme_key": scheme_obj.key,
+            "scheme_label": scheme_obj.label,
+            "scheme_text": scheme_obj.source_text or None,
+            "K": K,
+            "eigenvalues": lam,
+        }
+    )
     return _finalise(
         model,
         outcome,
         problem,
         result_class=TargetFit,
         sort=False,
-        extra={
-            "scheme_key": scheme_obj.key,
-            "scheme_label": scheme_obj.label,
-            "scheme_text": scheme_obj.source_text or None,
-            "K": K,
-            "eigenvalues": lam,
-        },
+        extra=finalise_extra,
     )
 
 

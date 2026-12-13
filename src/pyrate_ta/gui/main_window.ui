@@ -182,6 +182,16 @@
              </item>
             </layout>
            </item>
+           <item row="2" column="0" colspan="2">
+            <widget class="QPushButton" name="JointFitButton">
+             <property name="toolTip">
+              <string>Open the Joint Multi-Dataset Global &amp; Target Fitting workspace (Mode A independent or Mode B shared spectra)</string>
+             </property>
+             <property name="text">
+              <string>Joint Multi-Dataset Fit...</string>
+             </property>
+            </widget>
+           </item>
           </layout>
          </widget>
         </item>
@@ -735,6 +745,141 @@
                  <property name="text">
                   <string>Recover pure positive spectra (GSB / SE)</string>
                  </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QWidget" name="GSBOptionsWidget" native="true">
+                 <layout class="QGridLayout" name="gsbOptionsLayout">
+                  <property name="leftMargin">
+                   <number>14</number>
+                  </property>
+                  <property name="topMargin">
+                   <number>2</number>
+                  </property>
+                  <property name="rightMargin">
+                   <number>0</number>
+                  </property>
+                  <property name="bottomMargin">
+                   <number>2</number>
+                  </property>
+                  <property name="horizontalSpacing">
+                   <number>4</number>
+                  </property>
+                  <property name="verticalSpacing">
+                   <number>3</number>
+                  </property>
+                  <item row="0" column="0">
+                   <widget class="QLabel" name="GSBModeLabel">
+                    <property name="text">
+                     <string>Mode:</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="0" column="1" colspan="2">
+                   <widget class="QComboBox" name="GSBModeComboBox">
+                    <property name="toolTip">
+                     <string>Choose automatic GSB/SE scale estimation or manual scaling</string>
+                    </property>
+                    <item>
+                     <property name="text">
+                      <string>Positivity (min α)</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>Smoothness (dip cancel)</string>
+                     </property>
+                    </item>
+                    <item>
+                     <property name="text">
+                      <string>Manual</string>
+                     </property>
+                    </item>
+                   </widget>
+                  </item>
+                  <item row="1" column="0">
+                   <widget class="QLabel" name="GSBScaleLabel">
+                    <property name="text">
+                     <string>α (GS):</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="1">
+                   <widget class="QDoubleSpinBox" name="GSBScaleSpinBox">
+                    <property name="toolTip">
+                     <string>Shared ground-state bleach scale factor α</string>
+                    </property>
+                    <property name="decimals">
+                     <number>4</number>
+                    </property>
+                    <property name="maximum">
+                     <double>1000000.000000000000000</double>
+                    </property>
+                    <property name="singleStep">
+                     <double>0.050000000000000</double>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="1" column="2">
+                   <widget class="QPushButton" name="GSBAutoScaleButton">
+                    <property name="toolTip">
+                     <string>Reset α to automatic positivity estimate</string>
+                    </property>
+                    <property name="text">
+                     <string>Auto</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="2" column="0" colspan="3">
+                   <widget class="QSlider" name="GSBScaleSlider">
+                    <property name="toolTip">
+                     <string>Interactively adjust the shared GSB scale factor α</string>
+                    </property>
+                    <property name="maximum">
+                     <number>300</number>
+                    </property>
+                    <property name="orientation">
+                     <enum>Qt::Horizontal</enum>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="3" column="0" colspan="3">
+                   <widget class="QCheckBox" name="GSBSEConvertCheckBox">
+                    <property name="toolTip">
+                     <string>Convert steady-state fluorescence to stimulated emission (λ⁴ / ν⁻²)</string>
+                    </property>
+                    <property name="text">
+                     <string>SE λ⁴ / ν⁻² conversion</string>
+                    </property>
+                    <property name="checked">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="4" column="0" colspan="3">
+                   <widget class="QCheckBox" name="GSBClipNegativeCheckBox">
+                    <property name="toolTip">
+                     <string>Clamp small negative residuals to zero (off by default to keep unmodelled features visible)</string>
+                    </property>
+                    <property name="text">
+                     <string>Clip negative values</string>
+                    </property>
+                    <property name="checked">
+                     <bool>false</bool>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="5" column="0" colspan="3">
+                   <widget class="QLabel" name="GSBInfoLabel">
+                    <property name="text">
+                     <string>α = —</string>
+                    </property>
+                    <property name="wordWrap">
+                     <bool>true</bool>
+                    </property>
+                   </widget>
+                  </item>
+                 </layout>
                 </widget>
                </item>
               </layout>
@@ -2445,6 +2590,7 @@
     </property>
     <addaction name="actionOpen"/>
     <addaction name="actionClear"/>
+    <addaction name="actionJointFit"/>
     <addaction name="separator"/>
     <addaction name="actionLoadAbsSpectrum"/>
     <addaction name="actionLoadEmSpectrum"/>
@@ -2459,6 +2605,9 @@
     <addaction name="actionExportSurfaces"/>
     <addaction name="actionExportFitResults"/>
     <addaction name="actionExportFitZip"/>
+    <addaction name="separator"/>
+    <addaction name="actionExportPythonScript"/>
+    <addaction name="actionCopyPythonScript"/>
     <addaction name="separator"/>
     <addaction name="actionQuit"/>
    </widget>
@@ -2489,6 +2638,17 @@
   <action name="actionClear">
    <property name="text">
     <string>&amp;Clear data</string>
+   </property>
+  </action>
+  <action name="actionJointFit">
+   <property name="text">
+    <string>Joint &amp;Multi-Dataset Fit...</string>
+   </property>
+   <property name="toolTip">
+    <string>Open the Joint Multi-Dataset Global &amp; Target Fitting workspace</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+J</string>
    </property>
   </action>
   <action name="actionSaveFit">
@@ -2557,6 +2717,28 @@
    </property>
    <property name="toolTip">
     <string>Save DAS/EAS/SAS, concentrations, Data/Fit/Residual surfaces, and .txt summary into a single .zip file</string>
+   </property>
+  </action>
+  <action name="actionExportPythonScript">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Export as &amp;Python script (.py)...</string>
+   </property>
+   <property name="toolTip">
+    <string>Generate a standalone Python script reproducing preprocessing, fitting or LDA, and plots</string>
+   </property>
+  </action>
+  <action name="actionCopyPythonScript">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Copy Python script to clipboard</string>
+   </property>
+   <property name="toolTip">
+    <string>Copy a standalone Python script reproducing the active fit or LDA to the clipboard</string>
    </property>
   </action>
   <action name="actionLoadAbsSpectrum">

@@ -44,6 +44,7 @@ Planned contents
 from __future__ import annotations
 
 from .concentrations import plot_concentrations, species_labels_for
+from .joint import plot_joint_spectra
 from .lda import plot_evidence, plot_l_curve, plot_lda_map, plot_lda_offset
 from .matrix import as_dataset, as_fit_dataset, plot_data_fit_residuals, plot_matrix
 from .monitor import plot_parameter_bars, plot_parameter_history
@@ -63,6 +64,7 @@ __all__ = [
     "plot_l_curve",
     "plot_evidence",
     "plot_concentrations",
+    "plot_joint_spectra",
     "plot_kinetics_with_residuals",
     "plot_spectra_with_residuals",
     "setup_trace_legend",

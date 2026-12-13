@@ -13,12 +13,95 @@ Used by Phase 6 (Absolute species spectra and sign-constrained fitting).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.optimize import lsq_linear, nnls
 
 from ..log import get_logger
+from .groundstate import _resolve_stoichiometry
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class GSBConstraint:
+    """In-fit ground-state bleach constraint requiring ``S_ESA >= 0``.
+
+    For fixed ``alpha >= 0`` and ground-state absorption ``gs_spectrum``, the
+    observed transient data obey:
+
+    .. math:: D + \\alpha \\,(C_{\\mathrm{kin}} f)\\, A_{\\mathrm{GS}}^\\top
+              \\approx C_{\\mathrm{kin}} S_{\\mathrm{ESA}}^\\top
+              + C_{\\mathrm{art}} S_{\\mathrm{art}}^\\top
+
+    with ``S_ESA >= 0`` while coherent-artefact columns remain unconstrained.
+    """
+
+    gs_spectrum: np.ndarray
+    alpha: float
+    f: np.ndarray | None = None
+    n_artifact: int = 0
+
+
+def solve_amplitudes_gsb_constrained(
+    C: np.ndarray,
+    D: np.ndarray,
+    gsb: GSBConstraint,
+    weights: np.ndarray | None = None,
+    sign_mask: np.ndarray | list[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Solve for difference spectra ``S_diff``, residuals ``R``, and non-negative ``S_abs``.
+
+    Returns
+    -------
+    (S_diff, R, S_abs_kinetic) : tuple of numpy.ndarray
+    """
+    C = np.atleast_2d(np.asarray(C, dtype=float))
+    D = np.atleast_2d(np.asarray(D, dtype=float))
+    Nd, Nc = C.shape
+    Np = D.shape[1]
+
+    n_art = int(max(0, gsb.n_artifact))
+    n_kin = Nc - n_art
+    if n_kin <= 0:
+        raise ValueError(f"GSBConstraint requires at least one kinetic column (Nc={Nc}, n_artifact={n_art})")
+
+    gs = np.maximum(0.0, np.asarray(gsb.gs_spectrum, dtype=float).ravel())
+    if gs.size != Np:
+        raise ValueError(f"gs_spectrum length ({gs.size}) does not match D pixels ({Np})")
+    alpha = float(gsb.alpha)
+    if alpha < 0 or not np.isfinite(alpha):
+        raise ValueError(f"GSBConstraint.alpha must be finite and >= 0, got {alpha!r}")
+
+    f_vec = _resolve_stoichiometry(gsb.f, n_kin)
+
+    # Shift data to absolute ESA space: D_abs = D + alpha * (C_kin @ f) * gs^T
+    C_kin = C[:, :n_kin]
+    bleach_mat = (alpha * (C_kin @ f_vec))[:, None] * gs[None, :]
+    D_abs = D + bleach_mat
+
+    eff_sign_mask = np.zeros(Nc, dtype=int)
+    eff_sign_mask[:n_kin] = 1
+    if sign_mask is not None:
+        user_mask = np.asarray(sign_mask, dtype=int).ravel()
+        if user_mask.size == n_kin:
+            eff_sign_mask[:n_kin] = np.where(user_mask != 0, user_mask, 1)
+        elif user_mask.size == Nc:
+            eff_sign_mask = user_mask.copy()
+            eff_sign_mask[:n_kin] = np.where(eff_sign_mask[:n_kin] != 0, eff_sign_mask[:n_kin], 1)
+        else:
+            raise ValueError(
+                f"sign_mask length ({user_mask.size}) must match n_kinetic ({n_kin}) or Nc ({Nc})"
+            )
+
+    S_abs_full = solve_amplitudes_constrained(
+        C, D_abs, weights=weights, sign_mask=eff_sign_mask
+    )
+    S_diff = S_abs_full.copy()
+    S_diff[:, :n_kin] -= alpha * gs[:, None] * f_vec[None, :]
+    R = D - C @ S_diff.T
+    return S_diff, R, S_abs_full[:, :n_kin]
 
 
 def solve_amplitudes_constrained(

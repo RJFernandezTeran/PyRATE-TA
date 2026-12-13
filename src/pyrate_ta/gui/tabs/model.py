@@ -213,6 +213,8 @@ class ModelTabMixin:
             )
         # The spectra a model produces have its own name (DAS / EAS / SAS).
         self._update_species_button()
+        if hasattr(self, "_sync_gsb_controls"):
+            self._sync_gsb_controls(self.model_type())
         logger.debug("model type set to %s", self.model_type())
 
     def _on_irf_toggled(self, on: bool):

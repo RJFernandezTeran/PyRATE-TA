@@ -239,6 +239,18 @@ _TOOLTIPS = {
     "PP_ClearSSbutton": "Clear all loaded steady-state reference spectra",
     "PP_LoadSSabs_btn": "Load a steady-state absorption spectrum file",
     "PP_LoadSSem_btn": "Load a steady-state emission spectrum file",
+    "actionExportPythonScript": (
+        "Generate a standalone Python script reproducing preprocessing, fitting or LDA, and plots"
+    ),
+    "actionCopyPythonScript": (
+        "Copy a standalone Python script reproducing the active fit or LDA to the clipboard"
+    ),
+    "JointFitButton": (
+        "Open the Joint Multi-Dataset Global & Target Fitting workspace"
+    ),
+    "actionJointFit": (
+        "Open the Joint Multi-Dataset Global & Target Fitting workspace (Ctrl+J)"
+    ),
 }
 
 # Non-linear least-squares algorithms offered in the FitMethod combo, in the
@@ -463,6 +475,7 @@ _PALETTES: dict[str, tuple[str, ...]] = {
 _BUTTON_PALETTES: dict[str, str] = {
     "LoadPDATButton": "load",
     "ClearDataButton": "clear",
+    "JointFitButton": "load",
     # One colour per model family when checked (neutral slate when unchecked).
     "ParallelButton": "model_parallel",
     "SequentialButton": "model_sequential",

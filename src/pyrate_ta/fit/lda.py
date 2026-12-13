@@ -375,6 +375,10 @@ def _solve_lda_maxent(
         n_good=float(ev["n_good"].sum()),
         convergence=float(sol.t.max()),
         log_evidence=log_ev,
+        settings={
+            "detector": int(getattr(prob, "detector", 0) or 0),
+            "data_type": getattr(prob, "meta", {}).get("data_type"),
+        },
         source=getattr(prob, "source", None),
     )
 
@@ -823,5 +827,9 @@ def solve_lda(
         delay_range=prob.delay_range,
         probe_range=prob.probe_range,
         units=units,
+        settings={
+            "detector": int(getattr(prob, "detector", 0) or 0),
+            "data_type": getattr(prob, "meta", {}).get("data_type"),
+        },
         source=getattr(prob, "source", None),
     )

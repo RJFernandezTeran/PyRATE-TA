@@ -265,6 +265,8 @@ class LDATabMixin:
             else:
                 w.setEnabled(bool(on))
                 w.setToolTip(_TOOLTIPS.get(name, "") if on else "Run LDA first")
+        if hasattr(self, "_sync_script_export_actions"):
+            self._sync_script_export_actions()
 
 
     def run_lda_from_gui(self):

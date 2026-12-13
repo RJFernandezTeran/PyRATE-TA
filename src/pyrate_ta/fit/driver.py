@@ -148,6 +148,8 @@ def run_fit(
     max_iterations: int | None = None,
     ftol: float | None = None,
     xtol: float | None = None,
+    sign_mask=None,
+    gsb_constraint=None,
     callback: Callable[[int, np.ndarray, float], None] | None = None,
     **model_kwargs: Any,
 ) -> FitOutcome:
@@ -252,6 +254,26 @@ def run_fit(
             "or pass bounds=(-inf, inf) explicitly."
         )
 
+    def _project_amplitudes(C_mat):
+        if gsb_constraint is not None:
+            from .constrained import solve_amplitudes_gsb_constrained
+
+            S_mat, R_mat, _ = solve_amplitudes_gsb_constrained(
+                C_mat, D, gsb_constraint, weights=weights.w, sign_mask=sign_mask
+            )
+            return S_mat, R_mat
+        if sign_mask is not None:
+            from .constrained import solve_amplitudes_constrained
+
+            mask_arr = np.asarray(sign_mask, dtype=int).ravel()
+            if mask_arr.size < C_mat.shape[1]:
+                # Pad unconstrained (0) for coherent-artefact columns
+                pad = np.zeros(C_mat.shape[1] - mask_arr.size, dtype=int)
+                mask_arr = np.concatenate([mask_arr, pad])
+            S_mat = solve_amplitudes_constrained(C_mat, D, weights.w, sign_mask=mask_arr)
+            return S_mat, D - C_mat @ S_mat.T
+        return varpro.project(C_mat, D, weights.w)
+
     n_eval = 0
 
     def residuals(p_free):
@@ -259,7 +281,7 @@ def run_fit(
         p = p_full.copy()
         p[free] = p_free
         C = model.concentrations(t, p, check_degenerate=False)
-        S, R = varpro.project(C, D, weights.w)
+        S, R = _project_amplitudes(C)
         vec = residual_vector(R, weights)
         n_eval += 1
         if callback is not None:
@@ -274,7 +296,7 @@ def run_fit(
 
     p_full[free] = sol.x
     C = model.concentrations(t, p_full)
-    S, R = varpro.project(C, D, weights.w)
+    S, R = _project_amplitudes(C)
     stat = fit_statistic(
         R,
         weights,

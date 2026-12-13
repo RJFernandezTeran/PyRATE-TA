@@ -222,6 +222,12 @@ class FitStatistic:
                 f"reduced chi2 = {self.value:.4g} (N = {self.n_points}, "
                 f"dof = {self.dof}; nonlinear-dof value {self.value_nonlinear_dof:.4g})"
             )
+        if self.kind == "balanced_ssr":
+            n_ds = self.extra.get("n_datasets", "?")
+            return (
+                f"balanced SSR = {self.value:.6g} (N = {self.n_points}, "
+                f"dof = {self.dof}, balanced across {n_ds} datasets)"
+            )
         return f"SSR = {self.value:.6g} (N = {self.n_points}, unweighted)"
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from .export import (
     ExportedFitPaths,
+    ExportedJointFitPaths,
     ExportedSurfacePaths,
     compute_surface_matrix,
     export_concentrations,
@@ -38,9 +39,11 @@ from .lda_session import (
     load_lda,
     save_lda,
 )
+from .script_export import export_python_script, to_python_script
 from .session import (
     FORMAT_VERSION,
     LoadedFit,
+    LoadedJointFit,
     default_session_path,
     load_fit,
     save_fit,
@@ -50,9 +53,11 @@ __all__ = [
     "save_fit",
     "load_fit",
     "LoadedFit",
+    "LoadedJointFit",
     "default_session_path",
     "FORMAT_VERSION",
     "ExportedFitPaths",
+    "ExportedJointFitPaths",
     "ExportedSurfacePaths",
     "compute_surface_matrix",
     "export_spectra",
@@ -63,6 +68,8 @@ __all__ = [
     "export_fit_results",
     "format_fit_report",
     "make_timestamp",
+    "to_python_script",
+    "export_python_script",
     "save_lda",
     "load_lda",
     "default_lda_session_path",

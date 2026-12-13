@@ -183,6 +183,10 @@ class DataTabMixin:
         self._on_model_changed()  # the scheme editor depends on the family *and* the data
         if hasattr(self, "_on_reference_spectra_changed"):
             self._on_reference_spectra_changed()
+        if on and hasattr(self, "_sync_gsb_controls"):
+            self._sync_gsb_controls()
+        if hasattr(self, "_sync_script_export_actions"):
+            self._sync_script_export_actions()
 
 
     # ------------------------------------------------------------------ #
