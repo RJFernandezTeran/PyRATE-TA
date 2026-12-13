@@ -179,28 +179,31 @@ def main(argv: list[str] | None = None) -> int:
     cli_dark = "--dark" in args
     if cli_dark:
         args = [a for a in args if a != "--dark"]
+    if sys.platform.startswith("win"):
+        try:
+            from pymorgan.gui.console import set_windows_app_id
+
+            set_windows_app_id("PyRATE-TA.GUI")
+        except Exception:
+            logger.debug("Could not set the Windows AppUserModelID.", exc_info=True)
     if (
         sys.platform.startswith("win")
         and "-platform" not in args
         and not os.environ.get("QT_QPA_PLATFORM")
     ):
         args += ["-platform", "windows:darkmode=0"]
-        try:
-            import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PyRATE-TA.GUI")
-        except Exception:
-            logger.debug("Could not set the Windows AppUserModelID.", exc_info=True)
-
-    from PyQt6.QtGui import QIcon
+    from pymorgan.gui.console import apply_windows_taskbar_icon, load_app_icon
     from PyQt6.QtWidgets import QApplication, QStyleFactory
 
     app = QApplication.instance() or QApplication(args)
     install_gui_excepthook("PyRATE-TA")
 
-    icon = Path(__file__).with_name("icons") / "pirate_ship.png"
-    if icon.exists():
-        app.setWindowIcon(QIcon(str(icon)))
+    icons_dir = Path(__file__).with_name("icons")
+    ico_path = icons_dir / "pyrate_ta.ico"
+    app_icon = load_app_icon(ico_path, icons_dir / "pirate_ship.png")
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
 
     # PyRATE-TA keeps its own settings.toml (analysis + interface); the theme
     # *resolution* and preferences are PyMORGAN's, so both applications look identical.
@@ -252,7 +255,14 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             logger.warning("Could not open initial file: %s", initial_file, exc_info=True)
 
+    apply_windows_taskbar_icon(
+        window,
+        ico_path,
+        app_id="PyRATE-TA.GUI",
+        display_name="PyRATE-TA",
+    )
     window.show()
+    app.processEvents()
 
     logger.info("PyRATE-TA GUI loaded in %.2f s", time.perf_counter() - t_start)
     try:

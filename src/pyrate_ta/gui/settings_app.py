@@ -34,9 +34,10 @@ def pymorgan_settings_path() -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     args = list(argv) if argv is not None else list(sys.argv)
 
-    from PyQt6.QtGui import QIcon
+    from pymorgan.gui.console import apply_windows_taskbar_icon, load_app_icon, set_windows_app_id
     from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMessageBox, QVBoxLayout
 
+    set_windows_app_id("PyRATE-TA.Settings")
     app = QApplication.instance() or QApplication(args)
 
     import pyrate_ta as pr
@@ -47,12 +48,22 @@ def main(argv: list[str] | None = None) -> int:
     if cfg.is_file():
         pr.load_settings(cfg)
 
+    icons_dir = Path(__file__).with_name("icons")
+    app_icon = load_app_icon(icons_dir / "pyrate_ta.ico", icons_dir / "pirate_ship.png")
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
+
     dlg = QDialog()
     dlg.setWindowTitle("PyRATE-TA Settings Editor")
     dlg.resize(600, 500)
-    icon = Path(__file__).with_name("icons") / "pirate_ship.png"
-    if icon.exists():
-        dlg.setWindowIcon(QIcon(str(icon)))
+    if not app_icon.isNull():
+        dlg.setWindowIcon(app_icon)
+    apply_windows_taskbar_icon(
+        dlg,
+        icons_dir / "pyrate_ta.ico",
+        app_id="PyRATE-TA.Settings",
+        display_name="PyRATE-TA Settings",
+    )
 
     layout = QVBoxLayout(dlg)
     layout.addWidget(SettingsPanel(dlg))

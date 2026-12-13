@@ -1480,3 +1480,40 @@ def test_lda_tab_layout_no_clipped_spinboxes_and_cta_width():
         app.processEvents()
 
 
+def test_pyrate_main_window_has_multi_size_icon_and_win32_handles():
+    """MainWindow loads the multi-resolution .ico and stamps Win32 icons on Windows."""
+    _require_qt()
+    import sys
+
+    from PyQt6.QtGui import QGuiApplication
+    from PyQt6.QtWidgets import QApplication
+
+    from pyrate_ta.gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    try:
+        assert not win.windowIcon().isNull()
+        sizes = {(s.width(), s.height()) for s in win.windowIcon().availableSizes()}
+        assert (16, 16) in sizes and (32, 32) in sizes
+        assert len(sizes) >= 6
+
+        if sys.platform == "win32" and QGuiApplication.platformName().lower() == "windows":
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            get_class_long = getattr(user32, "GetClassLongPtrW", user32.GetClassLongW)
+            get_class_long.restype = ctypes.c_size_t
+            send_msg = user32.SendMessageW
+            send_msg.restype = ctypes.c_size_t
+
+            hwnd = int(win.winId())
+            assert get_class_long(hwnd, -14) not in (0, 65579)
+            assert send_msg(hwnd, 0x007F, 1, 0) != 0
+            assert send_msg(hwnd, 0x007F, 0, 0) != 0
+    finally:
+        win.close()
+        app.processEvents()
+
+
+

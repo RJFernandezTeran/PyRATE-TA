@@ -21,9 +21,9 @@ from pathlib import Path
 
 import numpy as np
 import pymorgan as pm
+from pymorgan.gui.console import apply_windows_taskbar_icon, load_app_icon
 from PyQt6 import uic
 from PyQt6.QtCore import QTimer
-from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
 import pyrate_ta as pr
@@ -50,6 +50,9 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
 
     def __init__(self):
         super().__init__()
+        app_icon = load_app_icon(_ICON_DIR / "pyrate_ta.ico", _ICON_DIR / "pirate_ship.png")
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
         uic.loadUi(str(_UI_FILE), self)
         self._default_size = self.size()
         settings = pr.get_settings()
@@ -58,9 +61,6 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         else:
             self._resize_within_screen(self._default_size.width(), self._default_size.height())
         self.setWindowTitle(f"PyRATE-TA v{pr.__version__}")
-        icon = _ICON_DIR / "pirate_ship.png"
-        if icon.exists():
-            self.setWindowIcon(QIcon(str(icon)))
 
         pm.apply_style()
 
@@ -92,6 +92,12 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         self.DataLoadedLamp.set_state("off")
         self._set_dataset_widgets_enabled(False)
         self.statusBar().showMessage("No dataset loaded")
+        apply_windows_taskbar_icon(
+            self,
+            _ICON_DIR / "pyrate_ta.ico",
+            app_id="PyRATE-TA.GUI",
+            display_name="PyRATE-TA",
+        )
         QTimer.singleShot(1500, self._start_bg_update_check)
 
     def _start_bg_update_check(self):
