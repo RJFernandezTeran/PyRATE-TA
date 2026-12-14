@@ -55,6 +55,7 @@ _DATASET_ENABLED_WIDGETS = [
     "RateFitTable",
     "AddComponentButton",
     "RemoveComponentButton",
+    "SpectralConstraintsButton",
     "GaussianIRFCheckBox",
     "CoherentArtifactCheckBox",
     "IRFandtimezeroPanel",
@@ -177,6 +178,10 @@ _TOOLTIPS = {
     "ClearDataButton": "Unload the dataset and clear every plot",
     "AddComponentButton": "Add a kinetic component to the model",
     "RemoveComponentButton": "Remove the last kinetic component",
+    "SpectralConstraintsButton": (
+        "Pin component spectra to known reference spectra, fit probe-axis calibration "
+        "shifts/warps, or apply sign and zero-absorption window constraints"
+    ),
     "ParallelButton": "Independent parallel decays -> DAS",
     "SequentialButton": "Sequential A->B->C scheme -> EAS",
     "TargetButton": "General K-matrix with branching -> SAS",
@@ -329,6 +334,16 @@ _PALETTES: dict[str, tuple[str, ...]] = {
         "#14b8a6",
         "#0f766e",
     ),
+    "joint": (
+        "#ede9fe",
+        "#5b21b6",
+        "#c4b5fd",
+        "#ddd6fe",
+        "#5b3a8c",
+        "#f5f3ff",
+        "#c084fc",
+        "#6d48a6",
+    ),
     "clear": (
         "#fadbd8",
         "#78281f",
@@ -475,7 +490,7 @@ _PALETTES: dict[str, tuple[str, ...]] = {
 _BUTTON_PALETTES: dict[str, str] = {
     "LoadPDATButton": "load",
     "ClearDataButton": "clear",
-    "JointFitButton": "load",
+    "JointFitButton": "joint",
     # One colour per model family when checked (neutral slate when unchecked).
     "ParallelButton": "model_parallel",
     "SequentialButton": "model_sequential",
@@ -497,6 +512,7 @@ _BUTTON_PALETTES: dict[str, str] = {
     "CopyTaus_button": "neutral",
     "AddComponentButton": "add",
     "RemoveComponentButton": "remove",
+    "SpectralConstraintsButton": "neutral",
     "PreviewButton": "preview",
     "FITDATAButton": "fit",
     "ResetFitButton": "clear",

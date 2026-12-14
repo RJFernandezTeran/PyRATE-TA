@@ -233,6 +233,7 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
 
         self._connect("AddComponentButton", "clicked", self._add_component)
         self._connect("RemoveComponentButton", "clicked", self._remove_component)
+        self._connect("SpectralConstraintsButton", "clicked", lambda *_: self.open_spectral_constraints_dialog())
         self._connect("GaussianIRFCheckBox", "toggled", self._on_irf_toggled)
         self._connect("UseNoiseWeightsCheckBox", "toggled", self._on_noise_weights_toggled)
         for name in ("ParallelButton", "SequentialButton", "TargetButton"):
@@ -1130,6 +1131,44 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
         return script_text
 
     # ------------------------------------------------------------------ #
+    #                       Spectral Constraints                         #
+    # ------------------------------------------------------------------ #
+    def open_spectral_constraints_dialog(self):
+        """Open the Spectral Constraints & Reference Spectra dialog for MainWindow."""
+        from .spectral_constraints_dialog import SpectralConstraintsDialog
+
+        sp_labels = self._current_species_labels() if hasattr(self, "_current_species_labels") else ["A", "B"]
+        probe = None
+        probe_unit = ""
+        probe_range = None
+        if self.dataset is not None and getattr(self.dataset, "probe", None) is not None:
+            probe = np.asarray(self.dataset.probe, dtype=float)
+            units = getattr(self.dataset, "units", None) or {}
+            probe_unit = str(units.get("unitsL_ltx") or "")
+            if hasattr(self, "fit_limits"):
+                _, probe_range = self.fit_limits()
+
+        dlg = SpectralConstraintsDialog(
+            self,
+            species_labels=sp_labels,
+            probe=probe,
+            probe_unit=probe_unit,
+            probe_range=probe_range,
+            entries=getattr(self, "_spectral_constraints", None),
+            share_warp=bool(getattr(self, "_share_probe_warp", False)),
+            apply_warp_to_gs=bool(getattr(self, "_apply_warp_to_gs", True)),
+        )
+        if dlg.exec() == dlg.DialogCode.Accepted:
+            self._spectral_constraints = dlg.result_entries()
+            self._share_probe_warp = dlg.result_share_warp()
+            self._apply_warp_to_gs = dlg.result_apply_warp_to_gs()
+            if hasattr(self, "_sync_spectral_constraints"):
+                self._sync_spectral_constraints()
+            if getattr(dlg, "_last_dir", None):
+                self._last_dir = dlg._last_dir
+        return dlg
+
+    # ------------------------------------------------------------------ #
     #                     Joint Multi-Dataset Workspace                  #
     # ------------------------------------------------------------------ #
     def open_joint_fit_dialog(self, *, loaded_joint_fit=None):
@@ -1190,6 +1229,15 @@ class MainWindow(DataTabMixin, ModelTabMixin, FitTabMixin, LDATabMixin, QMainWin
             self.RateFitTable.setVerticalHeaderLabels(list(custom_scheme.parameter_names()))
 
         self.fit_result = sub_fit
+        if hasattr(self, "_sync_spectral_constraints"):
+            from .spectral_constraints_dialog import entries_from_fit_result
+
+            n_sp = int(getattr(sub_fit, "n_kinetic", len(sub_fit.taus)))
+            sc_entries, sh_w, app_gs = entries_from_fit_result(sub_fit, n_sp)
+            self._spectral_constraints = sc_entries
+            self._share_probe_warp = sh_w
+            self._apply_warp_to_gs = app_gs
+            self._sync_spectral_constraints()
         self._show_fit_result(preview=bool((getattr(sub_fit, "settings", {}) or {}).get("preview", False)))
         self.statusBar().showMessage(
             f"Adopted joint sub-fit ({sub_fit.model_type}, {len(sub_fit.taus)} component(s)).",

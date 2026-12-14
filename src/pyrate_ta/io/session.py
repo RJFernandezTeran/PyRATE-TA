@@ -106,6 +106,9 @@ def _metadata(fit) -> dict:
         "a_max": getattr(fit, "a_max", None),
         "gs_stoichiometry": getattr(fit, "gs_stoichiometry", None),
         "bleach_method": getattr(fit, "bleach_method", None),
+        "fixed_spectra_info": getattr(fit, "fixed_spectra_info", None),
+        "zero_windows": getattr(fit, "zero_windows", None),
+        "sign_mask": getattr(fit, "sign_mask", None),
         # A target fit reopens as editable text, not as an opaque matrix.
         "scheme_key": getattr(fit, "scheme_key", None),
         "scheme_label": getattr(fit, "scheme_label", None),
@@ -182,6 +185,9 @@ def _joint_metadata(fit) -> dict:
         "a_max": getattr(fit, "a_max", None),
         "gs_stoichiometry": getattr(fit, "gs_stoichiometry", None),
         "bleach_method": getattr(fit, "bleach_method", None),
+        "fixed_spectra_info": getattr(fit, "fixed_spectra_info", None),
+        "zero_windows": getattr(fit, "zero_windows", None),
+        "sign_mask": getattr(fit, "sign_mask", None),
         "scheme_key": getattr(fit, "scheme_key", None),
         "scheme_label": getattr(fit, "scheme_label", None),
         "scheme_text": getattr(fit, "scheme_text", None),
@@ -265,11 +271,21 @@ def save_fit(path, fit) -> Path:
             value = getattr(fit, name, None)
             if value is not None:
                 arrays[name] = np.asarray(value)
+        sh_refs = getattr(fit, "reference_spectra", None)
+        if isinstance(sh_refs, dict):
+            for rk, (rx, ry) in sh_refs.items():
+                arrays[f"ref_x_{int(rk)}"] = np.asarray(rx, dtype=float)
+                arrays[f"ref_y_{int(rk)}"] = np.asarray(ry, dtype=float)
         for i, sub in enumerate(fit.datasets):
             for name in _ARRAY_FIELDS:
                 val = getattr(sub, name, None)
                 if val is not None:
                     arrays[f"ds{i}_{name}"] = np.asarray(val)
+            sub_refs = getattr(sub, "reference_spectra", None)
+            if isinstance(sub_refs, dict):
+                for rk, (rx, ry) in sub_refs.items():
+                    arrays[f"ds{i}_ref_x_{int(rk)}"] = np.asarray(rx, dtype=float)
+                    arrays[f"ds{i}_ref_y_{int(rk)}"] = np.asarray(ry, dtype=float)
             w_sub = getattr(sub, "weights", None)
             w_arr = (
                 getattr(w_sub, "w", None)
@@ -296,6 +312,11 @@ def save_fit(path, fit) -> Path:
     )
     if w_arr is not None:
         arrays["weights_w"] = np.asarray(w_arr)
+    refs = getattr(fit, "reference_spectra", None)
+    if isinstance(refs, dict):
+        for rk, (rx, ry) in refs.items():
+            arrays[f"ref_x_{int(rk)}"] = np.asarray(rx, dtype=float)
+            arrays[f"ref_y_{int(rk)}"] = np.asarray(ry, dtype=float)
 
     with target.open("wb") as handle:
         np.savez_compressed(handle, meta=json.dumps(_metadata(fit), indent=1), **arrays)
@@ -341,6 +362,19 @@ class LoadedFit:
         self._arrays = arrays
         for name, value in arrays.items():
             setattr(self, name, value)
+        # Normalize int-keyed constraint metadata & reference curve dicts
+        if isinstance(meta.get("fixed_spectra_info"), dict):
+            meta["fixed_spectra_info"] = {int(k): v for k, v in meta["fixed_spectra_info"].items()}
+        if isinstance(meta.get("zero_windows"), dict):
+            meta["zero_windows"] = {int(k): v for k, v in meta["zero_windows"].items()}
+        refs: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for k in arrays:
+            if k.startswith("ref_x_"):
+                idx_s = k[len("ref_x_") :]
+                y_key = f"ref_y_{idx_s}"
+                if y_key in arrays:
+                    refs[int(idx_s)] = (np.asarray(arrays[k], dtype=float), np.asarray(arrays[y_key], dtype=float))
+        self.reference_spectra = refs or None
 
     def __getattr__(self, name):  # only reached for names not set above
         if name in self.meta:
@@ -431,6 +465,9 @@ class LoadedFit:
         statistic = self.meta.get("statistic")
         if statistic:
             lines.append(f"  {statistic['kind']} = {statistic['value']:.5g}")
+        from ..results.fits import _format_constraints_summary_lines
+
+        lines.extend(_format_constraints_summary_lines(self))
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ #
@@ -731,6 +768,18 @@ class LoadedJointFit:
         for name, value in arrays.items():
             if name in top_names:
                 setattr(self, name, value)
+        if isinstance(meta.get("fixed_spectra_info"), dict):
+            meta["fixed_spectra_info"] = {int(k): v for k, v in meta["fixed_spectra_info"].items()}
+        if isinstance(meta.get("zero_windows"), dict):
+            meta["zero_windows"] = {int(k): v for k, v in meta["zero_windows"].items()}
+        sh_refs: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for k in arrays:
+            if k.startswith("ref_x_"):
+                idx_s = k[len("ref_x_") :]
+                y_key = f"ref_y_{idx_s}"
+                if y_key in arrays:
+                    sh_refs[int(idx_s)] = (np.asarray(arrays[k], dtype=float), np.asarray(arrays[y_key], dtype=float))
+        self.reference_spectra = sh_refs or None
 
         sub_metas = list(meta.get("datasets") or [])
         sub_fits: list[LoadedFit] = []
@@ -844,6 +893,14 @@ class LoadedJointFit:
         stat = self.meta.get("statistic")
         if stat:
             lines.append(f"  {stat['kind']} = {stat['value']:.5g}")
+        from ..results.fits import _format_constraints_summary_lines
+
+        if str(mode) == "shared":
+            lines.extend(_format_constraints_summary_lines(self))
+        else:
+            for d, sub in enumerate(self.datasets):
+                lbl = self.labels[d] if d < len(self.labels) else f"dataset_{d + 1}"
+                lines.extend(_format_constraints_summary_lines(sub, prefix=f"  [{lbl}] "))
         return "\n".join(lines)
 
     def format_report(self, *, datasets=None, timestamp: str | None = None, bleach_result=None) -> str:

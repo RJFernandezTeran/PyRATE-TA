@@ -94,7 +94,13 @@ class ParameterMonitor(QDialog):
     # ------------------------------------------------------------------ #
     def update_parameters(self, n_eval: int, params, cost: float, *, force: bool = False) -> bool:
         """Redraw if this evaluation is due; returns whether it drew."""
-        self._history.append([float(v) for v in params])
+        vec = [float(v) for v in params]
+        n_names = len(self._names)
+        if len(vec) < n_names:
+            vec.extend([float("nan")] * (n_names - len(vec)))
+        elif len(vec) > n_names:
+            vec = vec[:n_names]
+        self._history.append(vec)
         if not force and (n_eval % self._every):
             return False
 
@@ -102,7 +108,7 @@ class ParameterMonitor(QDialog):
 
         try:
             plot_parameter_bars(
-                params,
+                vec,
                 self._names,
                 ax=self._ax,
                 fixed=self._fixed,

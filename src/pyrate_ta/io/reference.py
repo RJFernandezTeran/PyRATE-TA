@@ -72,20 +72,60 @@ def load_reference_spectrum(source: str | Path | io.StringIO) -> tuple[np.ndarra
         )
 
     data = np.array(clean_rows, dtype=float)
-    # Sort by probe axis ascending
-    order = np.argsort(data[:, 0])
-    x = data[order, 0]
-    y = data[order, 1]
+    return sort_and_dedup_reference(data[:, 0], data[:, 1])
 
-    # Deduplicate x coordinates by taking the mean of duplicate probe points
-    unique_x, unique_indices, counts = np.unique(x, return_index=True, return_counts=True)
-    if len(unique_x) < len(x):
+
+def sort_and_dedup_reference(
+    x_raw: np.ndarray,
+    y_raw: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sort a 1D reference spectrum ascending by probe axis and average duplicates."""
+    x = np.asarray(x_raw, dtype=float).ravel()
+    y = np.asarray(y_raw, dtype=float).ravel()
+    if x.size != y.size:
+        raise ValueError(f"Reference probe length ({x.size}) does not match intensity length ({y.size})")
+    valid = np.isfinite(x) & np.isfinite(y)
+    x = x[valid]
+    y = y[valid]
+    if x.size < 2:
+        raise ValueError("Reference spectrum requires at least two finite (probe, intensity) points.")
+
+    order = np.argsort(x)
+    x = x[order]
+    y = y[order]
+
+    unique_x = np.unique(x)
+    if unique_x.size < x.size:
         unique_y = np.empty_like(unique_x)
         for idx, ux in enumerate(unique_x):
             unique_y[idx] = np.mean(y[x == ux])
         return unique_x, unique_y
-
     return x, y
+
+
+def evaluate_reference_pchip(
+    x_raw: np.ndarray,
+    y_raw: np.ndarray,
+    query_probe: np.ndarray,
+    *,
+    clip_non_negative: bool = False,
+    fill_value: float = 0.0,
+) -> np.ndarray:
+    """Evaluate a 1D reference spectrum using a C1 shape-preserving PCHIP spline.
+
+    Outside the raw coverage window ``[x_raw[0], x_raw[-1]]``, points are filled
+    with ``fill_value`` (default ``0.0``) rather than extrapolated.
+    """
+    from scipy.interpolate import PchipInterpolator
+
+    xs, ys = sort_and_dedup_reference(x_raw, y_raw)
+    q = np.asarray(query_probe, dtype=float)
+    interp = PchipInterpolator(xs, ys, extrapolate=False)
+    out = np.asarray(interp(q), dtype=float)
+    out = np.where(np.isfinite(out), out, float(fill_value))
+    if clip_non_negative:
+        out = np.maximum(0.0, out)
+    return out
 
 
 def interpolate_reference_spectrum(

@@ -142,6 +142,8 @@ class DataTabMixin:
         self.PlotArea.canvas.draw_idle()
         if hasattr(self, "clear_ref_spectra"):
             self.clear_ref_spectra()
+        if hasattr(self, "_clear_spectral_constraints"):
+            self._clear_spectral_constraints()
         self._set_dataset_widgets_enabled(False)
         self.statusBar().showMessage("No dataset loaded")
 

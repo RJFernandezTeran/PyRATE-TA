@@ -185,7 +185,7 @@
            <item row="2" column="0" colspan="2">
             <widget class="QPushButton" name="JointFitButton">
              <property name="toolTip">
-              <string>Open the Joint Multi-Dataset Global &amp; Target Fitting workspace (Mode A independent or Mode B shared spectra)</string>
+              <string>Open the Joint Multi-Dataset Global &amp; Target Fitting workspace (independent or shared species spectra)</string>
              </property>
              <property name="text">
               <string>Joint Multi-Dataset Fit...</string>
@@ -393,6 +393,16 @@
                   </widget>
                  </item>
                 </layout>
+               </item>
+               <item>
+                <widget class="QPushButton" name="SpectralConstraintsButton">
+                 <property name="toolTip">
+                  <string>Pin component spectra to known reference spectra, fit probe-axis calibration shifts/warps, or apply sign and zero-absorption window constraints</string>
+                 </property>
+                 <property name="text">
+                  <string>Spectral Constraints...</string>
+                 </property>
+                </widget>
                </item>
               </layout>
              </widget>
