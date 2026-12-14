@@ -86,6 +86,9 @@ class JointDatasetSpec:
     ground_state: np.ndarray | None = None
     em_spectrum: np.ndarray | None = None
     gs_scale: float | str | None = None
+    fixed_spectra: Any = None
+    zero_windows: Any = None
+    sign_mask: Any = None
 
 
 def _normalise_time_unit(unit: str | None) -> str:
@@ -452,6 +455,9 @@ def _expand_inputs(
                 ground_state=sp.ground_state if sp.ground_state is not None else gs_list[i],
                 em_spectrum=sp.em_spectrum if sp.em_spectrum is not None else em_list[i],
                 gs_scale=sp.gs_scale if sp.gs_scale is not None else gs_sc_list[i],
+                fixed_spectra=sp.fixed_spectra,
+                zero_windows=sp.zero_windows,
+                sign_mask=sp.sign_mask,
             )
         )
     return merged, expanded_single, single_detectors
@@ -849,6 +855,8 @@ def _solve_joint_core(
     align_time_units: bool = True,
     align_probes: Literal["strict", "interpolate"] = "strict",
     labels=None,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -1170,6 +1178,92 @@ def _solve_joint_core(
                 )
             ]
 
+    # Resolve per-species fixed reference spectra, probe warps, zero windows & sign masks
+    from .spectral_constraints import (
+        ResolvedSpectralConstraints,
+        build_fixed_spectra_info,
+        resolve_spectral_constraints,
+        solve_amplitudes_general,
+    )
+
+    species_labels_base = list(base_model.species_labels())
+    shared_constraints: ResolvedSpectralConstraints | None = None
+    ds_constraints: list[ResolvedSpectralConstraints] = []
+
+    if mode_spec == "shared":
+        eff_fs = (
+            fixed_spectra
+            if fixed_spectra is not None
+            else next((sp.fixed_spectra for sp in specs if sp.fixed_spectra is not None), None)
+        )
+        eff_zw = (
+            zero_windows
+            if zero_windows is not None
+            else next((sp.zero_windows for sp in specs if sp.zero_windows is not None), None)
+        )
+        eff_sm = (
+            sign_mask
+            if sign_mask is not None
+            else next((sp.sign_mask for sp in specs if sp.sign_mask is not None), None)
+        )
+        shared_constraints = resolve_spectral_constraints(
+            species_labels=species_labels_base,
+            target_probe=shared_probe,
+            fixed_spectra=eff_fs,
+            zero_windows=eff_zw,
+            sign_mask=eff_sm,
+            raw_dataset=specs[0].data,
+            gs_spectrum=gs_aligned_list[0],
+        )
+        if (
+            not constrain_esa_positive
+            and any(p.kind == "absorption" for p in shared_constraints.references.values())
+            and gs_aligned_list[0] is not None
+            and np.any(np.maximum(0.0, gs_aligned_list[0]) > 0)
+        ):
+            gsc = gs_scale_list[0]
+            if gsc is None or isinstance(gsc, str) or np.ndim(gsc) != 0:
+                raise ValueError(
+                    "ReferenceSpectrumSpec(..., kind='absorption') with ground_state requires a numeric scalar gs_scale"
+                )
+    else:
+        for d in range(m_ds):
+            eff_fs_d = specs[d].fixed_spectra if specs[d].fixed_spectra is not None else fixed_spectra
+            eff_zw_d = specs[d].zero_windows if specs[d].zero_windows is not None else zero_windows
+            eff_sm_d = specs[d].sign_mask if specs[d].sign_mask is not None else sign_mask
+            prefix_d = f"ds{d + 1}_" if m_ds > 1 else ""
+            try:
+                c_d = resolve_spectral_constraints(
+                    species_labels=species_labels_base,
+                    target_probe=problems[d].probe,
+                    fixed_spectra=eff_fs_d,
+                    zero_windows=eff_zw_d,
+                    sign_mask=eff_sm_d,
+                    raw_dataset=specs[d].data,
+                    gs_spectrum=gs_aligned_list[d],
+                    param_prefix=prefix_d,
+                )
+            except ValueError as exc:
+                if specs[d].fixed_spectra is None and fixed_spectra is not None:
+                    raise ValueError(
+                        f"Dataset {d + 1} ({ds_labels[d]!r}): top-level fixed_spectra failed ({exc}). "
+                        "Attach fixed_spectra to each JointDatasetSpec when datasets cover different probe windows."
+                    ) from exc
+                raise
+            if (
+                not constrain_esa_positive
+                and any(p.kind == "absorption" for p in c_d.references.values())
+                and gs_aligned_list[d] is not None
+                and np.any(np.maximum(0.0, gs_aligned_list[d]) > 0)
+            ):
+                gsc = gs_scale_list[d]
+                if gsc is None or isinstance(gsc, str) or np.ndim(gsc) != 0:
+                    raise ValueError(
+                        f"Dataset {d + 1} ({ds_labels[d]!r}): ReferenceSpectrumSpec(..., kind='absorption') "
+                        "with ground_state requires a numeric scalar gs_scale"
+                    )
+            ds_constraints.append(c_d)
+
     # Build joint parameter vector, names, bounds, fixed mask
     param_names: list[str] = list(base_model.lifetime_names())
     p0_list: list[float] = list(taus_parsed.tolist())
@@ -1250,6 +1344,31 @@ def _solve_joint_core(
             def_fixed_list.append(eta_fix_flags[d])
         eta_slice = slice(eta_start, len(param_names))
 
+    shared_warp_slice: slice | None = None
+    ds_warp_slices: list[slice | None] = [None] * m_ds
+    if not preview:
+        if mode_spec == "shared" and shared_constraints is not None and shared_constraints.n_warp_params > 0:
+            w_start = len(param_names)
+            w_lo, w_hi = shared_constraints.warp_bounds()
+            param_names.extend(shared_constraints.warp_param_names())
+            p0_list.extend(shared_constraints.warp_p0().tolist())
+            lo_list.extend(w_lo.tolist())
+            hi_list.extend(w_hi.tolist())
+            def_fixed_list.extend([False] * shared_constraints.n_warp_params)
+            shared_warp_slice = slice(w_start, len(param_names))
+        elif mode_spec == "independent":
+            for d in range(m_ds):
+                c_d = ds_constraints[d]
+                if c_d.n_warp_params > 0:
+                    w_start = len(param_names)
+                    w_lo, w_hi = c_d.warp_bounds()
+                    param_names.extend(c_d.warp_param_names())
+                    p0_list.extend(c_d.warp_p0().tolist())
+                    lo_list.extend(w_lo.tolist())
+                    hi_list.extend(w_hi.tolist())
+                    def_fixed_list.extend([False] * c_d.n_warp_params)
+                    ds_warp_slices[d] = slice(w_start, len(param_names))
+
     p_initial = np.asarray(p0_list, dtype=float)
     lo_arr = np.asarray(lo_list, dtype=float)
     hi_arr = np.asarray(hi_list, dtype=float)
@@ -1281,7 +1400,7 @@ def _solve_joint_core(
         free = np.zeros(len(param_names), dtype=bool)
         p_full = p_initial.copy()
 
-    def _unpack_all(p_vec: np.ndarray) -> tuple[np.ndarray, list[float], list[float | None], np.ndarray]:
+    def _unpack_all(p_vec: np.ndarray):
         taus_u = p_vec[:n_lt]
         t0_u = [t0s_in[d] if t0_indices[d] is None else float(p_vec[t0_indices[d]]) for d in range(m_ds)]
         irf_u = [
@@ -1289,7 +1408,9 @@ def _solve_joint_core(
             for d in range(m_ds)
         ]
         eta_u = p_vec[eta_slice].copy() if eta_slice is not None else np.ones(m_ds, dtype=float)
-        return taus_u, t0_u, irf_u, eta_u
+        sh_warp = None if shared_warp_slice is None else p_vec[shared_warp_slice].copy()
+        ds_warps = [None if sl is None else p_vec[sl].copy() for sl in ds_warp_slices]
+        return taus_u, t0_u, irf_u, eta_u, sh_warp, ds_warps
 
     # Prebuild Model instances for artifact basis helper reuse
     ds_models = [
@@ -1329,7 +1450,7 @@ def _solve_joint_core(
             W_stack = None
 
     def _evaluate(p_vec: np.ndarray, *, final: bool = False):
-        taus_u, t0_u, irf_u, eta_u = _unpack_all(p_vec)
+        taus_u, t0_u, irf_u, eta_u, sh_warp, ds_warps = _unpack_all(p_vec)
         K_mat = base_model.rate_matrix(taus_u)
         C_kin_list = [
             concentrations(
@@ -1355,6 +1476,7 @@ def _solve_joint_core(
             S_list: list[np.ndarray] = []
             R_list: list[np.ndarray] = []
             C_full_list: list[np.ndarray] = []
+            sr_list: list[Any] = []
             for d in range(m_ds):
                 C_d = (
                     C_kin_list[d]
@@ -1362,17 +1484,39 @@ def _solve_joint_core(
                     else np.hstack([C_kin_list[d], C_art_list[d]])
                 )
                 C_full_list.append(C_d)
-                S_d, R_d = _scale_solve_varpro(
-                    C_d,
-                    problems[d].D,
-                    opt_weights[d],
-                    sign_mask=sign_mask,
-                    gsb_constraint=gsb_constraints[d],
-                    warn_rank_deficient=final,
-                )
+                c_d = ds_constraints[d]
+                if c_d.has_constraints or gsb_constraints[d] is not None or sign_mask is not None:
+                    ref_vecs_d, gs_warped_d = c_d.evaluate_references(ds_warps[d])
+                    gs_eff_d = gs_warped_d if gs_warped_d is not None else gs_aligned_list[d]
+                    sr_d = solve_amplitudes_general(
+                        C_d,
+                        problems[d].D,
+                        opt_weights[d],
+                        constraints=c_d,
+                        ref_vectors=ref_vecs_d,
+                        sign_mask=c_d.sign_mask if c_d.sign_mask is not None else sign_mask,
+                        gsb_constraint=gsb_constraints[d],
+                        gs_spectrum=gs_eff_d,
+                        gs_scale=gs_scale_list[d],
+                        gs_stoichiometry=gs_stoichiometry,
+                        n_kinetic=n_comp_eff,
+                        warn_rank_deficient=final,
+                    )
+                    S_d, R_d = sr_d.S, sr_d.R
+                    sr_list.append(sr_d)
+                else:
+                    S_d, R_d = _scale_solve_varpro(
+                        C_d,
+                        problems[d].D,
+                        opt_weights[d],
+                        sign_mask=sign_mask,
+                        gsb_constraint=gsb_constraints[d],
+                        warn_rank_deficient=final,
+                    )
+                    sr_list.append(None)
                 S_list.append(S_d)
                 R_list.append(R_d)
-            return K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, None
+            return K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, None, sr_list
 
         # Shared species spectra stacked solve
         n_rows_tot = D_stack.shape[0]
@@ -1393,14 +1537,35 @@ def _solve_joint_core(
                 art_col_slices.append(None)
                 C_full_list.append(C_kin_list[d])
 
-        S_stack, R_stack = _scale_solve_varpro(
-            C_stack,
-            D_stack,
-            W_stack,
-            sign_mask=sign_mask,
-            gsb_constraint=gsb_constraints[0],
-            warn_rank_deficient=final,
-        )
+        assert shared_constraints is not None
+        if shared_constraints.has_constraints or (gsb_constraints and gsb_constraints[0] is not None) or sign_mask is not None:
+            ref_vecs_sh, gs_warped_sh = shared_constraints.evaluate_references(sh_warp)
+            gs_eff_sh = gs_warped_sh if gs_warped_sh is not None else gs_aligned_list[0]
+            sr_shared = solve_amplitudes_general(
+                C_stack,
+                D_stack,
+                W_stack,
+                constraints=shared_constraints,
+                ref_vectors=ref_vecs_sh,
+                sign_mask=shared_constraints.sign_mask if shared_constraints.sign_mask is not None else sign_mask,
+                gsb_constraint=gsb_constraints[0] if gsb_constraints else None,
+                gs_spectrum=gs_eff_sh,
+                gs_scale=gs_scale_list[0],
+                gs_stoichiometry=gs_stoichiometry,
+                n_kinetic=n_comp_eff,
+                warn_rank_deficient=final,
+            )
+            S_stack, R_stack = sr_shared.S, sr_shared.R
+        else:
+            sr_shared = None
+            S_stack, R_stack = _scale_solve_varpro(
+                C_stack,
+                D_stack,
+                W_stack,
+                sign_mask=sign_mask,
+                gsb_constraint=gsb_constraints[0],
+                warn_rank_deficient=final,
+            )
         S_shared = S_stack[:, :n_comp_eff]
         S_list = []
         R_list = []
@@ -1412,7 +1577,7 @@ def _solve_joint_core(
                 S_d = eta_u[d] * S_shared
             S_list.append(S_d)
             R_list.append(R_stack[rs])
-        return K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, S_shared
+        return K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, S_shared, sr_shared
 
     def _flat_residuals(R_list: list[np.ndarray]) -> np.ndarray:
         chunks = []
@@ -1451,7 +1616,7 @@ def _solve_joint_core(
             nonlocal n_eval
             p_trial = p_full.copy()
             p_trial[free] = p_free
-            _, _, _, _, _, _, _, _, R_list, _ = _evaluate(p_trial, final=False)
+            _, _, _, _, _, _, _, _, R_list, _, _ = _evaluate(p_trial, final=False)
             vec = _flat_residuals(R_list)
             n_eval += 1
             if callback is not None:
@@ -1493,16 +1658,19 @@ def _solve_joint_core(
             logger.warning("Parameter(s) resting on a bound: %s", ", ".join(at_bounds))
 
     # Final evaluation
-    K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, S_shared = _evaluate(
+    K_mat, taus_u, t0_u, irf_u, eta_u, C_kin_list, C_full_list, S_list, R_list, S_shared, sr_payload = _evaluate(
         p_full, final=True
     )
 
     # Observable species check per dataset when spectra are independent (guard clipped datasets against vanishing early states)
     observable_masks: list[np.ndarray] = []
     n_amp_list: list[int] = []
+    sub_constraints_final: list[ResolvedSpectralConstraints | None] = []
+    sr_final_list: list[Any] = list(sr_payload) if mode_spec == "independent" else []
     for d in range(m_ds):
         n_art_d = 3 if cas_in[d] else 0
         if mode_spec == "independent":
+            c_d = ds_constraints[d]
             peak_pop = np.max(np.abs(C_kin_list[d]), axis=0)
             obs = peak_pop >= float(dead_population_tol)
             if not np.any(obs):
@@ -1519,18 +1687,37 @@ def _solve_joint_core(
                 )
                 active_cols = np.concatenate([obs, np.ones(n_art_d, dtype=bool)])
                 C_act = C_full_list[d][:, active_cols]
-                S_act, R_d = _scale_solve_varpro(
+                sub_c = c_d.subset(obs)
+                warp_vec_d = None if ds_warp_slices[d] is None else p_full[ds_warp_slices[d]]
+                ref_vecs_d, gs_warped_d = c_d.evaluate_references(warp_vec_d)
+                old_to_new = {old: new for new, old in enumerate(np.flatnonzero(obs))}
+                sub_refs = {old_to_new[k]: v for k, v in ref_vecs_d.items() if k in old_to_new}
+                gs_eff_d = gs_warped_d if gs_warped_d is not None else gs_aligned_list[d]
+                sr_act = solve_amplitudes_general(
                     C_act,
                     problems[d].D,
                     opt_weights[d],
-                    sign_mask=None if sign_mask is None else np.asarray(sign_mask)[obs] if np.asarray(sign_mask).size == n_comp_eff else None,
+                    constraints=sub_c,
+                    ref_vectors=sub_refs,
+                    sign_mask=sub_c.sign_mask,
                     gsb_constraint=None,
+                    gs_spectrum=gs_eff_d,
+                    gs_scale=gs_scale_list[d],
+                    gs_stoichiometry=gs_stoichiometry,
+                    n_kinetic=int(np.count_nonzero(obs)),
                     warn_rank_deficient=False,
                 )
                 S_new = np.zeros_like(S_list[d])
-                S_new[:, active_cols] = S_act
+                S_new[:, active_cols] = sr_act.S
                 S_list[d] = S_new
-                R_list[d] = R_d
+                R_list[d] = sr_act.R
+                # Remap gamma back to full species indices
+                new_to_old = np.flatnonzero(obs)
+                sr_act.gamma = {int(new_to_old[nk]): val for nk, val in sr_act.gamma.items()}
+                sr_act.gamma_err = {int(new_to_old[nk]): val for nk, val in sr_act.gamma_err.items()}
+                sr_final_list[d] = sr_act
+                sub_constraints_final.append(c_d)
+                n_amp_list.append(int(sr_act.n_amplitudes))
             else:
                 marginal = (peak_pop >= float(dead_population_tol)) & (peak_pop < 0.05)
                 if np.any(marginal):
@@ -1542,14 +1729,24 @@ def _solve_joint_core(
                         ds_labels[d],
                         ", ".join(m_names),
                     )
+                sub_constraints_final.append(c_d)
+                sr_d = sr_final_list[d]
+                n_amp_list.append(
+                    int(sr_d.n_amplitudes)
+                    if sr_d is not None
+                    else int(problems[d].D.shape[1] * (int(np.count_nonzero(obs)) + n_art_d))
+                )
             observable_masks.append(obs)
-            n_amp_list.append(int(problems[d].D.shape[1] * (int(np.count_nonzero(obs)) + n_art_d)))
         else:
             observable_masks.append(np.ones(n_comp_eff, dtype=bool))
+            sub_constraints_final.append(shared_constraints)
             n_amp_list.append(int(problems[d].D.shape[1] * n_art_d))
 
     if mode_spec == "shared":
-        n_amps_tot = int(shared_probe.size * (n_comp_eff + sum(3 if ca else 0 for ca in cas_in)))
+        if sr_payload is not None:
+            n_amps_tot = int(sr_payload.n_amplitudes)
+        else:
+            n_amps_tot = int(shared_probe.size * (n_comp_eff + sum(3 if ca else 0 for ca in cas_in)))
     else:
         n_amps_tot = int(sum(n_amp_list))
 
@@ -1557,6 +1754,93 @@ def _solve_joint_core(
     n_pts_tot = int(sum(n_pts_each))
     dof_tot = n_pts_tot - n_nl_free - n_amps_tot
     dof_nl_tot = n_pts_tot - n_nl_free
+
+    # Compute conditional 1-sigma gamma uncertainties if any shape-pinned spectra are present
+    sr_shared_final = sr_payload if mode_spec == "shared" else None
+    if mode_spec == "shared" and shared_constraints is not None and shared_constraints.references:
+        sh_warp = p_full[shared_warp_slice] if shared_warp_slice is not None else None
+        ref_vecs_sh, gs_warped_sh = shared_constraints.evaluate_references(sh_warp)
+        gs_eff_sh = gs_warped_sh if gs_warped_sh is not None else gs_aligned_list[0]
+        C_stack_final = np.zeros((D_stack.shape[0], n_comp_eff + total_art), dtype=float)
+        art_c = n_comp_eff
+        for d in range(m_ds):
+            rs = row_slices[d]
+            C_stack_final[rs, :n_comp_eff] = eta_u[d] * C_kin_list[d]
+            if C_full_list[d].shape[1] > n_comp_eff:
+                c_art_d = C_full_list[d][:, n_comp_eff:]
+                n_a = c_art_d.shape[1]
+                C_stack_final[rs, art_c : art_c + n_a] = c_art_d
+                art_c += n_a
+        sr_shared_final = solve_amplitudes_general(
+            C_stack_final,
+            D_stack,
+            W_stack,
+            constraints=shared_constraints,
+            ref_vectors=ref_vecs_sh,
+            sign_mask=shared_constraints.sign_mask if shared_constraints.sign_mask is not None else sign_mask,
+            gsb_constraint=gsb_constraints[0] if gsb_constraints else None,
+            gs_spectrum=gs_eff_sh,
+            gs_scale=gs_scale_list[0],
+            gs_stoichiometry=gs_stoichiometry,
+            n_kinetic=n_comp_eff,
+            compute_cov=True,
+            dof=max(dof_tot, 1),
+            is_noise_weighted=bool(use_weights),
+        )
+    elif mode_spec == "independent":
+        for d in range(m_ds):
+            c_d = ds_constraints[d]
+            if not c_d.references:
+                continue
+            obs = observable_masks[d]
+            sub_nl_d = int(n_nl_free) if m_ds == 1 else int(np.count_nonzero(~fixed_mask[:n_lt]))
+            dof_d = max(base_weights[d].n_points - sub_nl_d - n_amp_list[d], 1)
+            warp_vec_d = None if ds_warp_slices[d] is None else p_full[ds_warp_slices[d]]
+            ref_vecs_d, gs_warped_d = c_d.evaluate_references(warp_vec_d)
+            gs_eff_d = gs_warped_d if gs_warped_d is not None else gs_aligned_list[d]
+            if np.all(obs):
+                sr_final_list[d] = solve_amplitudes_general(
+                    C_full_list[d],
+                    problems[d].D,
+                    opt_weights[d],
+                    constraints=c_d,
+                    ref_vectors=ref_vecs_d,
+                    sign_mask=c_d.sign_mask if c_d.sign_mask is not None else sign_mask,
+                    gsb_constraint=gsb_constraints[d],
+                    gs_spectrum=gs_eff_d,
+                    gs_scale=gs_scale_list[d],
+                    gs_stoichiometry=gs_stoichiometry,
+                    n_kinetic=n_comp_eff,
+                    compute_cov=True,
+                    dof=dof_d,
+                    is_noise_weighted=bool(use_weights),
+                )
+            else:
+                n_art_d = 3 if cas_in[d] else 0
+                active_cols = np.concatenate([obs, np.ones(n_art_d, dtype=bool)])
+                sub_c = c_d.subset(obs)
+                old_to_new = {old: new for new, old in enumerate(np.flatnonzero(obs))}
+                sub_refs = {old_to_new[k]: v for k, v in ref_vecs_d.items() if k in old_to_new}
+                sr_cov = solve_amplitudes_general(
+                    C_full_list[d][:, active_cols],
+                    problems[d].D,
+                    opt_weights[d],
+                    constraints=sub_c,
+                    ref_vectors=sub_refs,
+                    sign_mask=sub_c.sign_mask,
+                    gsb_constraint=None,
+                    gs_spectrum=gs_eff_d,
+                    gs_scale=gs_scale_list[d],
+                    gs_stoichiometry=gs_stoichiometry,
+                    n_kinetic=int(np.count_nonzero(obs)),
+                    compute_cov=True,
+                    dof=dof_d,
+                    is_noise_weighted=bool(use_weights),
+                )
+                new_to_old = np.flatnonzero(obs)
+                sr_cov.gamma = {int(new_to_old[nk]): val for nk, val in sr_cov.gamma.items()}
+                sr_cov.gamma_err = {int(new_to_old[nk]): val for nk, val in sr_cov.gamma_err.items()}
+                sr_final_list[d] = sr_cov
 
     # Joint statistic
     res_vec_tot = _flat_residuals(R_list)
@@ -1633,9 +1917,15 @@ def _solve_joint_core(
             with np.errstate(invalid="ignore"):
                 param_errs[free] = np.sqrt(np.where(diag >= 0, diag, np.nan))
 
-    # Optional lifetime sorting for Global fits when default c0 is used everywhere
+    # Optional lifetime sorting for Global fits when default c0 & unconstrained spectra are used
+    has_any_constraints = (
+        (shared_constraints is not None and shared_constraints.has_constraints)
+        or any(c.has_constraints for c in ds_constraints)
+        or any(g is not None for g in gsb_constraints)
+        or (sign_mask is not None)
+    )
     permutation: np.ndarray | None = None
-    sort_allowed = (mt is not ModelType.TARGET) and (not has_custom_c0)
+    sort_allowed = (mt is not ModelType.TARGET) and (not has_custom_c0) and (not has_any_constraints)
     taus_final = np.asarray(taus_u, dtype=float).copy()
     tau_err_final = param_errs[:n_lt].copy()
     tau_fixed_final = fixed_mask[:n_lt].copy()
@@ -1703,9 +1993,16 @@ def _solve_joint_core(
     if mode_spec == "shared" and (gs_aligned_list[0] is not None or em_aligned_list[0] is not None):
         from .groundstate import compute_absolute_spectra
 
+        gs_for_sh_bleach = gs_aligned_list[0]
+        if shared_constraints is not None and shared_constraints.warp_slots:
+            sh_warp = p_full[shared_warp_slice] if shared_warp_slice is not None else None
+            _, gs_w_sh = shared_constraints.evaluate_references(sh_warp)
+            if gs_w_sh is not None:
+                gs_for_sh_bleach = gs_w_sh
+
         shared_bleach = compute_absolute_spectra(
             np.asarray(S_shared, dtype=float),
-            gs_spectrum=gs_aligned_list[0],
+            gs_spectrum=gs_for_sh_bleach,
             f=gs_stoichiometry,
             gs_scale=gs_scale_list[0],
             em_spectrum=em_aligned_list[0],
@@ -1718,21 +2015,47 @@ def _solve_joint_core(
             allow_das=allow_das,
         )
 
+    shared_fs_info = None
+    shared_zw_info = None
+    shared_sm_info = None
+    shared_ref_raw = None
+    if mode_spec == "shared" and shared_constraints is not None and shared_constraints.has_constraints and sr_shared_final is not None:
+        sh_wp = p_full[shared_warp_slice] if shared_warp_slice is not None else None
+        sh_we = param_errs[shared_warp_slice] if shared_warp_slice is not None else None
+        shared_fs_info = build_fixed_spectra_info(
+            shared_constraints, sr_shared_final, warp_params=sh_wp, warp_errs=sh_we
+        )
+        shared_zw_info = (
+            {int(k): list(v) for k, v in shared_constraints.zero_windows.items()}
+            if shared_constraints.zero_windows
+            else None
+        )
+        shared_sm_info = (
+            None if shared_constraints.sign_mask is None else shared_constraints.sign_mask.copy()
+        )
+        if shared_constraints.references:
+            shared_ref_raw = {
+                int(k): (pref.x_raw.copy(), pref.y_raw.copy())
+                for k, pref in shared_constraints.references.items()
+            }
+
     for d in range(m_ds):
         n_art_d = 3 if cas_in[d] else 0
         prob_d = problems[d]
         sub_nl_dof = int(n_nl_free) if m_ds == 1 else int(np.count_nonzero(~tau_fixed_final))
+        sub_n_amp = n_amp_list[d] if mode_spec == "independent" else int(
+            (sr_shared_final.n_amplitudes if sr_shared_final is not None else int(prob_d.D.shape[1] * n_comp_eff))
+            + int(prob_d.D.shape[1] * n_art_d)
+        )
         if use_weights:
             sub_chi2 = float(np.sum(residual_vector(R_list[d], base_weights[d]) ** 2))
-            sub_dof = base_weights[d].n_points - sub_nl_dof - (
-                int(prob_d.D.shape[1] * (int(np.count_nonzero(observable_masks[d])) + n_art_d))
-            )
+            sub_dof = base_weights[d].n_points - sub_nl_dof - sub_n_amp
             sub_stat = FitStatistic(
                 kind="chi2_red",
                 value=sub_chi2 / sub_dof if sub_dof > 0 else sub_chi2,
                 n_points=base_weights[d].n_points,
                 n_nonlinear=sub_nl_dof,
-                n_amplitudes=int(S_list[d].size),
+                n_amplitudes=sub_n_amp,
                 dof=sub_dof,
                 weighted=True,
                 value_nonlinear_dof=sub_chi2 / max(base_weights[d].n_points - sub_nl_dof, 1),
@@ -1740,18 +2063,43 @@ def _solve_joint_core(
             )
         else:
             sub_ssr = float(np.sum(residual_vector(R_list[d], base_weights[d]) ** 2))
-            sub_dof = base_weights[d].n_points - sub_nl_dof - int(S_list[d].size)
+            sub_dof = base_weights[d].n_points - sub_nl_dof - sub_n_amp
             sub_stat = FitStatistic(
                 kind="ssr",
                 value=sub_ssr,
                 n_points=base_weights[d].n_points,
                 n_nonlinear=sub_nl_dof,
-                n_amplitudes=int(S_list[d].size),
+                n_amplitudes=sub_n_amp,
                 dof=sub_dof,
                 weighted=False,
             )
 
         sub_extra: dict[str, Any] = {}
+        if mode_spec == "shared":
+            if shared_fs_info is not None:
+                sub_extra["fixed_spectra_info"] = shared_fs_info
+                sub_extra["reference_spectra"] = shared_ref_raw
+            if shared_zw_info is not None:
+                sub_extra["zero_windows"] = shared_zw_info
+            if shared_sm_info is not None:
+                sub_extra["sign_mask"] = shared_sm_info
+        else:
+            c_d = ds_constraints[d]
+            sr_d = sr_final_list[d]
+            if c_d.has_constraints and sr_d is not None:
+                wp_d = p_full[ds_warp_slices[d]] if ds_warp_slices[d] is not None else None
+                we_d = param_errs[ds_warp_slices[d]] if ds_warp_slices[d] is not None else None
+                sub_fs_info = build_fixed_spectra_info(c_d, sr_d, warp_params=wp_d, warp_errs=we_d)
+                if sub_fs_info is not None:
+                    sub_extra["fixed_spectra_info"] = sub_fs_info
+                    sub_extra["reference_spectra"] = {
+                        int(k): (pref.x_raw.copy(), pref.y_raw.copy())
+                        for k, pref in c_d.references.items()
+                    }
+                if c_d.zero_windows:
+                    sub_extra["zero_windows"] = {int(k): list(v) for k, v in c_d.zero_windows.items()}
+                if c_d.sign_mask is not None:
+                    sub_extra["sign_mask"] = c_d.sign_mask.copy()
         if mode_spec == "shared" and shared_bleach is not None:
             sub_extra.update(
                 {
@@ -1906,6 +2254,10 @@ def _solve_joint_core(
         "n_components": n_comp_eff,
         "sorted_by_lifetime": permutation is not None,
         "permutation": permutation,
+        "fixed_spectra_info": shared_fs_info,
+        "zero_windows": shared_zw_info,
+        "sign_mask": shared_sm_info,
+        "reference_spectra": shared_ref_raw,
         "settings": {
             "time_unit": problems[0].time_unit,
             "use_weights": bool(use_weights),
@@ -1963,6 +2315,8 @@ def fit_global_joint(
     align_time_units: bool = True,
     align_probes: Literal["strict", "interpolate"] = "strict",
     labels=None,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -2004,6 +2358,8 @@ def fit_global_joint(
         align_time_units=align_time_units,
         align_probes=align_probes,
         labels=labels,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
         sign_mask=sign_mask,
         ground_state=ground_state,
         em_spectrum=em_spectrum,
@@ -2047,6 +2403,8 @@ def fit_target_joint(
     align_time_units: bool = True,
     align_probes: Literal["strict", "interpolate"] = "strict",
     labels=None,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -2087,6 +2445,8 @@ def fit_target_joint(
         align_time_units=align_time_units,
         align_probes=align_probes,
         labels=labels,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
         sign_mask=sign_mask,
         ground_state=ground_state,
         em_spectrum=em_spectrum,
@@ -2128,6 +2488,9 @@ def preview_global_joint(
     align_time_units: bool = True,
     align_probes: Literal["strict", "interpolate"] = "strict",
     labels=None,
+    fixed_spectra=None,
+    zero_windows=None,
+    sign_mask=None,
     dead_population_tol: float = 1e-2,
 ) -> JointGlobalFit:
     """Evaluate a joint multi-dataset kinetic model without optimising."""
@@ -2156,6 +2519,9 @@ def preview_global_joint(
         align_time_units=align_time_units,
         align_probes=align_probes,
         labels=labels,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
+        sign_mask=sign_mask,
         preview=True,
         dead_population_tol=dead_population_tol,
     )

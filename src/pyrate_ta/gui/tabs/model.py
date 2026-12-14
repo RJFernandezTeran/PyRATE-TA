@@ -58,6 +58,9 @@ class ModelTabMixin:
     # ------------------------------------------------------------------ #
     def _init_model_controls(self):
         """Seed both tables from the PyRATE-TA settings defaults."""
+        self._spectral_constraints = []
+        self._share_probe_warp = False
+        self._apply_warp_to_gs = True
         s = pr.get_settings()
         self._set_component_count(int(s.n_components))
         self._init_irf_table()
@@ -67,6 +70,7 @@ class ModelTabMixin:
         # the dataset in front of you, not a standing preference.
         self._on_irf_toggled(self.GaussianIRFCheckBox.isChecked())
         self._on_model_changed()  # gates the scheme editor on the family
+        self._sync_spectral_constraints()
 
     def _init_irf_table(self):
         table = self.IRFtable
@@ -106,6 +110,7 @@ class ModelTabMixin:
         ca_box = getattr(self, "CoherentArtifactCheckBox", None)
         if ca_box is not None:
             ca_box.setChecked(False)
+        self._clear_spectral_constraints()
 
 
 
@@ -128,6 +133,7 @@ class ModelTabMixin:
         table.setVerticalHeaderLabels([str(i + 1) for i in range(n)])
         self._compact_columns(table)
         self._update_tau_units()
+        self._sync_spectral_constraints()
 
     @staticmethod
     def _compact_columns(table):
@@ -215,7 +221,49 @@ class ModelTabMixin:
         self._update_species_button()
         if hasattr(self, "_sync_gsb_controls"):
             self._sync_gsb_controls(self.model_type())
+        self._sync_spectral_constraints()
         logger.debug("model type set to %s", self.model_type())
+
+    def _current_species_labels(self) -> list[str]:
+        """Compartment / species labels for the currently selected model."""
+        if (
+            hasattr(self, "ParallelButton")
+            and hasattr(self, "TargetButton")
+            and self.model_type() == str(pr.ModelType.TARGET)
+            and getattr(self, "custom_scheme", None) is not None
+        ):
+            return list(self.custom_scheme.species_labels())
+        n = max(1, int(self.RateFitTable.rowCount())) if hasattr(self, "RateFitTable") else 2
+        if n <= 26:
+            return [chr(ord("A") + i) for i in range(n)]
+        return [f"S{i + 1}" for i in range(n)]
+
+    def _clear_spectral_constraints(self) -> None:
+        self._spectral_constraints = []
+        self._share_probe_warp = False
+        self._apply_warp_to_gs = True
+        self._sync_spectral_constraints()
+
+    def _sync_spectral_constraints(self) -> None:
+        from ..mw_common import button_stylesheet
+        from ..spectral_constraints_dialog import count_active_constraints, sync_constraint_entries
+
+        labels = self._current_species_labels()
+        cur = getattr(self, "_spectral_constraints", None)
+        self._spectral_constraints = sync_constraint_entries(cur, len(labels))
+        n_active = count_active_constraints(self._spectral_constraints)
+        btn = getattr(self, "SpectralConstraintsButton", None)
+        if btn is not None:
+            btn.setText(
+                f"Spectral Constraints ({n_active})..." if n_active else "Spectral Constraints..."
+            )
+            try:
+                from pymorgan.gui.theme import is_dark_palette
+
+                pal = "fit" if n_active else "neutral"
+                btn.setStyleSheet(button_stylesheet(pal, bool(is_dark_palette()), "11px"))
+            except Exception:
+                pass
 
     def _on_irf_toggled(self, on: bool):
         """Show or hide the IRF width row; time zero always applies.

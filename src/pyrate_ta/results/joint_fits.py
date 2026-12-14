@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from ..log import get_logger
-from .fits import KineticFit, _default_timestamp
+from .fits import KineticFit, _default_timestamp, _format_constraints_summary_lines
 
 logger = get_logger(__name__)
 
@@ -126,6 +126,10 @@ class JointGlobalFit:
     n_components: int = 0
     sorted_by_lifetime: bool = False
     permutation: np.ndarray | None = None
+    fixed_spectra_info: dict[int, dict[str, Any]] | None = None
+    zero_windows: dict[int, list[tuple[float, float]]] | None = None
+    sign_mask: np.ndarray | None = None
+    reference_spectra: dict[int, tuple[np.ndarray, np.ndarray]] | None = field(default=None, repr=False)
     settings: dict = field(default_factory=dict)
     timestamp: str = field(default_factory=_default_timestamp)
 
@@ -252,6 +256,12 @@ class JointGlobalFit:
             lines.append(f"  [{d + 1}] {lbl}: " + ", ".join(parts))
         if self.statistic is not None:
             lines.append(f"  {self.statistic}")
+        if self.spectra_mode == "shared":
+            lines.extend(_format_constraints_summary_lines(self))
+        else:
+            for d, sub in enumerate(self.datasets):
+                lbl = self.labels[d] if d < len(self.labels) else f"dataset_{d + 1}"
+                lines.extend(_format_constraints_summary_lines(sub, prefix=f"  [{lbl}] "))
         if self.sorted_by_lifetime:
             lines.append("  (components sorted by lifetime; spectra reordered to match)")
         return "\n".join(lines)

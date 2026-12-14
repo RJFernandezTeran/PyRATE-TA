@@ -20,6 +20,28 @@ from scipy.optimize import lsq_linear, nnls
 
 from ..log import get_logger
 from .groundstate import _resolve_stoichiometry
+from .spectral_constraints import (
+    AmplitudeSolveResult,
+    ReferenceSpectrumSpec,
+    ResolvedSpectralConstraints,
+    extract_species_spectrum,
+    resolve_spectral_constraints,
+    solve_amplitudes_general,
+    warp_probe_coordinates,
+)
+
+__all__ = [
+    "AmplitudeSolveResult",
+    "GSBConstraint",
+    "ReferenceSpectrumSpec",
+    "ResolvedSpectralConstraints",
+    "extract_species_spectrum",
+    "resolve_spectral_constraints",
+    "solve_amplitudes_constrained",
+    "solve_amplitudes_general",
+    "solve_amplitudes_gsb_constrained",
+    "warp_probe_coordinates",
+]
 
 logger = get_logger(__name__)
 

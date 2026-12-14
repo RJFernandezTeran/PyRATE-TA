@@ -26,6 +26,73 @@ from ..log import get_logger
 logger = get_logger(__name__)
 
 
+def _format_constraints_summary_lines(fit: Any, prefix: str = "  ") -> list[str]:
+    """Concise summary lines for pinned reference spectra, zero windows, and sign masks."""
+    lines: list[str] = []
+    meta = getattr(fit, "meta", None) if not hasattr(fit, "fixed_spectra_info") else None
+    fs_info = getattr(fit, "fixed_spectra_info", None)
+    if fs_info is None and isinstance(meta, dict):
+        fs_info = meta.get("fixed_spectra_info")
+    zw = getattr(fit, "zero_windows", None)
+    if zw is None and isinstance(meta, dict):
+        zw = meta.get("zero_windows")
+    sm = getattr(fit, "sign_mask", None)
+    if sm is None and isinstance(meta, dict):
+        sm = meta.get("sign_mask")
+
+    if fs_info:
+        for k_raw in sorted(fs_info.keys(), key=lambda x: int(x)):
+            entry = fs_info[k_raw]
+            sp_lbl = entry.get("species_label") or f"S{int(k_raw) + 1}"
+            ref_lbl = entry.get("label")
+            lbl_part = f" [{ref_lbl}]" if ref_lbl else ""
+            sc_mode = entry.get("scale_mode", "free")
+            sc_val = entry.get("scale", 1.0)
+            sc_err = entry.get("scale_err")
+            if sc_mode == "fixed":
+                sc_str = f"fixed spectrum, scale={float(sc_val):.4g}"
+            elif sc_err is not None and np.isfinite(sc_err):
+                sc_str = f"shape-only ({sc_mode}), scale={float(sc_val):.4g} +/- {float(sc_err):.3g}"
+            else:
+                sc_str = f"shape-only ({sc_mode}), scale={float(sc_val):.4g}"
+            coeffs = entry.get("shift_coeffs") or [0.0]
+            errs = entry.get("shift_errs") or [None]
+            wmode = entry.get("warp_mode", "constant")
+            fit_sh = entry.get("fit_shift", False)
+            sh_part = ""
+            if fit_sh or any(abs(float(c)) > 0 for c in coeffs):
+                c0 = float(coeffs[0])
+                e0 = errs[0] if errs else None
+                e_str = f" +/- {float(e0):.3g}" if (e0 is not None and np.isfinite(e0)) else ""
+                w_tag = f", {wmode}" if wmode != "constant" else ""
+                sh_part = f", shift={c0:+.4g}{e_str}{w_tag}"
+            lines.append(f"{prefix}spectrum {sp_lbl}{lbl_part}: {sc_str}{sh_part}")
+
+    if zw:
+        sp_names = fit.species_labels() if hasattr(fit, "species_labels") else []
+        zw_parts = []
+        for k_raw in sorted(zw.keys(), key=lambda x: int(x)):
+            k_i = int(k_raw)
+            sp_lbl = sp_names[k_i] if k_i < len(sp_names) else f"S{k_i + 1}"
+            wins = ", ".join(f"[{float(a):.4g}, {float(b):.4g}]" for a, b in zw[k_raw])
+            zw_parts.append(f"{sp_lbl}: {wins}")
+        if zw_parts:
+            lines.append(f"{prefix}zero windows: " + "; ".join(zw_parts))
+
+    if sm is not None:
+        sm_arr = np.atleast_1d(np.asarray(sm, dtype=int)).ravel()
+        if np.any(sm_arr != 0):
+            sp_names = fit.species_labels() if hasattr(fit, "species_labels") else []
+            sm_parts = []
+            for idx, v in enumerate(sm_arr):
+                if v == 0:
+                    continue
+                sp_lbl = sp_names[idx] if idx < len(sp_names) else f"S{idx + 1}"
+                sm_parts.append(f"{sp_lbl} {'>= 0' if v > 0 else '<= 0'}")
+            lines.append(f"{prefix}sign constraints: " + ", ".join(sm_parts))
+    return lines
+
+
 def _default_timestamp() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
@@ -115,6 +182,12 @@ class KineticFit:
     a_max: float | None = None
     gs_stoichiometry: np.ndarray | None = None
     bleach_method: str | None = None
+
+    # --- Feature 3: Fixed reference spectra & spectral constraints -------- #
+    fixed_spectra_info: dict[int, dict[str, Any]] | None = None
+    zero_windows: dict[int, list[tuple[float, float]]] | None = None
+    sign_mask: np.ndarray | None = None
+    reference_spectra: dict[int, tuple[np.ndarray, np.ndarray]] | None = field(default=None, repr=False)
 
     # --- reproducibility payload ------------------------------------------- #
     statistic: Any = None
@@ -251,6 +324,7 @@ class KineticFit:
             lines.append(f"  IRF FWHM = {self.irf_fwhm:.4g} +/- {self.irf_err:.3g}")
         if self.statistic is not None:
             lines.append(f"  {self.statistic}")
+        lines.extend(_format_constraints_summary_lines(self))
         if self.sorted_by_lifetime:
             lines.append("  (components sorted by lifetime; spectra reordered to match)")
         return "\n".join(lines)

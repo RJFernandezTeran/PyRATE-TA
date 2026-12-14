@@ -87,7 +87,8 @@ def _finalise(
 ):
     """Turn a :class:`~pyrate_ta.fit.driver.FitOutcome` into a result object."""
     err, cov = _uncertainties(model, outcome)
-    taus, t0, irf = model.unpack(outcome.params)
+    n_base = int(model.n_params)
+    taus, t0, irf = model.unpack(outcome.params[:n_base])
     tau_err = err[: model.n_lifetimes]
     is_fixed = np.asarray(outcome.fixed[: model.n_lifetimes], dtype=bool)
 
@@ -97,13 +98,8 @@ def _finalise(
         idx += 1
     irf_err = float(err[idx]) if model.fit_irf else None
 
-    permutation = None
-    if sort:
-        taus, tau_err, is_fixed, permutation = _sort_components(
-            model, np.asarray(taus, dtype=float), tau_err, is_fixed, problem.t, problem.D, outcome
-        )
-
-    C = model.concentrations(problem.t, taus=taus, t0=t0, irf_fwhm=irf)
+    warp_params = outcome.params[n_base:] if len(outcome.params) > n_base else np.zeros(0, dtype=float)
+    warp_errs = err[n_base:] if len(err) > n_base else np.zeros(0, dtype=float)
 
     extra_dict = dict(extra or {})
     sign_mask = extra_dict.pop("sign_mask", None)
@@ -116,8 +112,48 @@ def _finalise(
     clip_negative = bool(extra_dict.pop("clip_negative", False))
     gsb_constraint = extra_dict.pop("gsb_constraint", None)
     allow_das = bool(extra_dict.pop("allow_das", False))
+    constraints = extra_dict.pop("spectral_constraints", None)
 
-    if gsb_constraint is not None:
+    has_constraints = bool(
+        (constraints is not None and constraints.has_constraints)
+        or (gsb_constraint is not None)
+        or (sign_mask is not None)
+    )
+    eff_sort = bool(sort) and not has_constraints
+
+    permutation = None
+    if eff_sort:
+        taus, tau_err, is_fixed, permutation = _sort_components(
+            model, np.asarray(taus, dtype=float), tau_err, is_fixed, problem.t, problem.D, outcome
+        )
+
+    C = model.concentrations(problem.t, taus=taus, t0=t0, irf_fwhm=irf)
+
+    solve_res = getattr(outcome, "solve_result", None)
+    if solve_res is not None and permutation is None:
+        S, R = solve_res.S, solve_res.R
+    elif constraints is not None and constraints.has_constraints:
+        from .spectral_constraints import solve_amplitudes_general
+
+        ref_vecs, gs_warped = constraints.evaluate_references(warp_params)
+        gs_eff = gs_warped if gs_warped is not None else ground_state
+        solve_res = solve_amplitudes_general(
+            C,
+            problem.D,
+            outcome.weights.w,
+            constraints=constraints,
+            ref_vectors=ref_vecs,
+            sign_mask=sign_mask,
+            gsb_constraint=gsb_constraint,
+            gs_spectrum=gs_eff,
+            gs_scale=gs_scale,
+            gs_stoichiometry=gs_stoichiometry,
+            n_kinetic=int(model.n_components),
+            compute_cov=True,
+            dof=max(outcome.statistic.dof, 1),
+        )
+        S, R = solve_res.S, solve_res.R
+    elif gsb_constraint is not None:
         from .constrained import solve_amplitudes_gsb_constrained
 
         S, R, _ = solve_amplitudes_gsb_constrained(
@@ -138,12 +174,37 @@ def _finalise(
         logger.info("Components sorted by lifetime; spectra reordered to match.")
 
     res_extra = extra_dict
-    if ground_state is not None or em_spectrum is not None:
+    if constraints is not None and constraints.has_constraints and solve_res is not None:
+        from .spectral_constraints import build_fixed_spectra_info
+
+        fs_info = build_fixed_spectra_info(
+            constraints, solve_res, warp_params=warp_params, warp_errs=warp_errs
+        )
+        if fs_info is not None:
+            res_extra["fixed_spectra_info"] = fs_info
+            res_extra["reference_spectra"] = {
+                int(k): (pref.x_raw.copy(), pref.y_raw.copy())
+                for k, pref in constraints.references.items()
+            }
+        if constraints.zero_windows:
+            res_extra["zero_windows"] = {int(k): list(v) for k, v in constraints.zero_windows.items()}
+        if constraints.sign_mask is not None:
+            res_extra["sign_mask"] = constraints.sign_mask.copy()
+    elif sign_mask is not None:
+        res_extra["sign_mask"] = np.asarray(sign_mask, dtype=int).ravel()
+
+    gs_for_recovery = ground_state
+    if constraints is not None and constraints.warp_slots:
+        _, gs_warped = constraints.evaluate_references(warp_params)
+        if gs_warped is not None:
+            gs_for_recovery = gs_warped
+
+    if gs_for_recovery is not None or em_spectrum is not None:
         from .groundstate import compute_absolute_spectra
 
         n_kin = int(model.n_components)
         S_kin = np.asarray(S, dtype=float)[:, :n_kin]
-        gs_arr = None if ground_state is None else np.asarray(ground_state, dtype=float)
+        gs_arr = None if gs_for_recovery is None else np.asarray(gs_for_recovery, dtype=float)
         em_arr = None if em_spectrum is None else np.asarray(em_spectrum, dtype=float)
         bleach_res = compute_absolute_spectra(
             S_kin,
@@ -221,6 +282,7 @@ def _as_problem(
     data,
     t=None,
     *,
+    probe=None,
     detector=0,
     delay_range=None,
     probe_range=None,
@@ -259,11 +321,34 @@ def _as_problem(
     if t_min is not None:
         keep &= t_arr >= float(t_min)
     sig = None if sigma is None else np.atleast_2d(np.asarray(sigma, dtype=float))[keep]
+    D_sub = D[keep]
+
+    p_arr = None
+    p_range_out = None
+    if probe is not None:
+        p_arr = np.atleast_1d(np.asarray(probe, dtype=float)).ravel()
+        if p_arr.size != D_sub.shape[1]:
+            raise ValueError(
+                f"probe length ({p_arr.size}) does not match data pixels ({D_sub.shape[1]})"
+            )
+        if probe_range is not None:
+            p_lo, p_hi = sorted((float(probe_range[0]), float(probe_range[1])))
+            keep_p = (p_arr >= p_lo) & (p_arr <= p_hi)
+            if not np.any(keep_p):
+                raise ValueError("the requested probe_range contains no pixels")
+            p_arr = p_arr[keep_p]
+            D_sub = D_sub[:, keep_p]
+            if sig is not None:
+                sig = sig[:, keep_p]
+        p_range_out = (float(p_arr.min()), float(p_arr.max()))
+
     return ProblemData(
         t=t_arr[keep],
-        D=D[keep],
+        D=D_sub,
         sigma=sig,
+        probe=p_arr,
         delay_range=(float(t_arr[keep].min()), float(t_arr[keep].max())),
+        probe_range=p_range_out,
         t_min=None if t_min is None else float(t_min),
         detector=int(detector),
     )
@@ -293,6 +378,8 @@ def _prepare_gsb_and_constraints(
     data,
     problem,
     *,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -305,8 +392,21 @@ def _prepare_gsb_and_constraints(
     allow_das: bool = False,
 ):
     """Build driver constraint kwargs and ``_finalise`` extra payload."""
+    from .spectral_constraints import resolve_spectral_constraints
+
     gs_aligned = _align_spectrum_to_problem(ground_state, data, problem)
     em_aligned = _align_spectrum_to_problem(em_spectrum, data, problem)
+
+    constraints = resolve_spectral_constraints(
+        species_labels=model.species_labels(),
+        target_probe=problem.probe,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
+        sign_mask=sign_mask,
+        raw_dataset=data,
+        gs_spectrum=gs_aligned,
+        n_pixels=problem.D.shape[1],
+    )
 
     gsb_constraint = None
     if constrain_esa_positive:
@@ -333,14 +433,33 @@ def _prepare_gsb_and_constraints(
             f=gs_stoichiometry,
             n_artifact=int(model.n_artifact),
         )
+    elif (
+        any(p.kind == "absorption" for p in constraints.references.values())
+        and gs_aligned is not None
+        and np.any(np.maximum(0.0, gs_aligned) > 0)
+    ):
+        if gs_scale is None or isinstance(gs_scale, str) or np.ndim(gs_scale) != 0:
+            raise ValueError(
+                "ReferenceSpectrumSpec(..., kind='absorption') with a non-zero ground_state "
+                "requires a numeric scalar gs_scale (or use kind='difference')."
+            )
+        alpha = float(gs_scale)
+        if alpha < 0 or not np.isfinite(alpha):
+            raise ValueError(f"gs_scale must be finite and >= 0, got {gs_scale!r}")
 
+    eff_sign = constraints.sign_mask if constraints.sign_mask is not None else sign_mask
     driver_constraints = {
-        "sign_mask": sign_mask,
+        "sign_mask": eff_sign,
         "gsb_constraint": gsb_constraint,
+        "spectral_constraints": constraints,
+        "gs_spectrum": gs_aligned,
+        "gs_scale": gs_scale,
+        "gs_stoichiometry": gs_stoichiometry,
     }
     finalise_extra = {
-        "sign_mask": sign_mask,
+        "sign_mask": eff_sign,
         "gsb_constraint": gsb_constraint,
+        "spectral_constraints": constraints,
         "ground_state": gs_aligned,
         "em_spectrum": em_aligned,
         "gs_scale": gs_scale,
@@ -370,7 +489,10 @@ def fit_global(
     delay_range=None,
     probe_range=None,
     t_min: float | None = None,
+    probe=None,
     sigma=None,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -437,6 +559,7 @@ def fit_global(
     problem = _as_problem(
         data,
         t,
+        probe=probe,
         detector=detector,
         delay_range=delay_range,
         probe_range=probe_range,
@@ -458,6 +581,8 @@ def fit_global(
         model,
         data,
         problem,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
         sign_mask=sign_mask,
         ground_state=ground_state,
         em_spectrum=em_spectrum,
@@ -500,7 +625,14 @@ def preview_global(
     delay_range=None,
     probe_range=None,
     t_min: float | None = None,
+    probe=None,
     sigma=None,
+    fixed_spectra=None,
+    zero_windows=None,
+    sign_mask=None,
+    ground_state=None,
+    gs_scale="auto",
+    gs_stoichiometry=None,
 ) -> GlobalFit:
     """Evaluate a model at the given lifetimes **without** optimising.
 
@@ -524,6 +656,7 @@ def preview_global(
     problem = _as_problem(
         data,
         t,
+        probe=probe,
         detector=detector,
         delay_range=delay_range,
         probe_range=probe_range,
@@ -547,8 +680,55 @@ def preview_global(
         problem.D, problem.sigma, use_weights=bool(use_weights), source=problem.noise_source
     )
     C = model.concentrations(problem.t, taus=taus, t0=t0, irf_fwhm=irf_fwhm)
-    S, R = varpro.project(C, problem.D, weights.w)
-    stat = fit_statistic(R, weights, n_nonlinear=0, n_amplitudes=int(S.size))
+    gs_aligned = _align_spectrum_to_problem(ground_state, data, problem)
+    from .spectral_constraints import (
+        build_fixed_spectra_info,
+        resolve_spectral_constraints,
+        solve_amplitudes_general,
+    )
+
+    constraints = resolve_spectral_constraints(
+        species_labels=model.species_labels(),
+        target_probe=problem.probe,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
+        sign_mask=sign_mask,
+        raw_dataset=data,
+        gs_spectrum=gs_aligned,
+        n_pixels=problem.D.shape[1],
+    )
+    if constraints.has_constraints:
+        ref_vecs, gs_warped = constraints.evaluate_references()
+        gs_eff = gs_warped if gs_warped is not None else gs_aligned
+        solve_res = solve_amplitudes_general(
+            C,
+            problem.D,
+            weights.w,
+            constraints=constraints,
+            ref_vectors=ref_vecs,
+            gs_spectrum=gs_eff,
+            gs_scale=gs_scale,
+            gs_stoichiometry=gs_stoichiometry,
+            n_kinetic=int(model.n_components),
+        )
+        S, R = solve_res.S, solve_res.R
+        n_amps = int(solve_res.n_amplitudes)
+        fs_info = build_fixed_spectra_info(constraints, solve_res)
+        zw_info = {int(k): list(v) for k, v in constraints.zero_windows.items()} if constraints.zero_windows else None
+        sm_info = None if constraints.sign_mask is None else constraints.sign_mask.copy()
+        ref_raw_info = (
+            {int(k): (pref.x_raw.copy(), pref.y_raw.copy()) for k, pref in constraints.references.items()}
+            if constraints.references
+            else None
+        )
+    else:
+        S, R = varpro.project(C, problem.D, weights.w)
+        n_amps = int(S.size)
+        fs_info = None
+        zw_info = None
+        sm_info = None
+        ref_raw_info = None
+    stat = fit_statistic(R, weights, n_nonlinear=0, n_amplitudes=n_amps)
 
     result = GlobalFit(
         taus=np.asarray(taus, dtype=float),
@@ -562,6 +742,10 @@ def preview_global(
         probe=problem.probe,
         t0=float(t0),
         irf_fwhm=irf_fwhm,
+        fixed_spectra_info=fs_info,
+        zero_windows=zw_info,
+        sign_mask=sm_info,
+        reference_spectra=ref_raw_info,
         statistic=stat,
         report=None,
         weights=weights,
@@ -603,7 +787,10 @@ def fit_target(
     delay_range=None,
     probe_range=None,
     t_min: float | None = None,
+    probe=None,
     sigma=None,
+    fixed_spectra=None,
+    zero_windows=None,
     sign_mask=None,
     ground_state=None,
     em_spectrum=None,
@@ -647,6 +834,7 @@ def fit_target(
     problem = _as_problem(
         data,
         t,
+        probe=probe,
         detector=detector,
         delay_range=delay_range,
         probe_range=probe_range,
@@ -669,6 +857,8 @@ def fit_target(
         model,
         data,
         problem,
+        fixed_spectra=fixed_spectra,
+        zero_windows=zero_windows,
         sign_mask=sign_mask,
         ground_state=ground_state,
         em_spectrum=em_spectrum,
@@ -694,7 +884,7 @@ def fit_target(
     )
     cite("vanstokkum2004")
 
-    fitted_taus, _, _ = model.unpack(outcome.params)
+    fitted_taus, _, _ = model.unpack(outcome.params[: model.n_params])
     K = model.rate_matrix(fitted_taus)
     lam = np.sort(np.real(eigen_decomposition(K)[0]))
     finalise_extra.update(

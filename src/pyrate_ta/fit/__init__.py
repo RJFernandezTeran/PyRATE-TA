@@ -43,9 +43,16 @@ Contents
 from __future__ import annotations
 
 from .constrained import (
+    AmplitudeSolveResult,
     GSBConstraint,
+    ReferenceSpectrumSpec,
+    ResolvedSpectralConstraints,
+    extract_species_spectrum,
+    resolve_spectral_constraints,
     solve_amplitudes_constrained,
+    solve_amplitudes_general,
     solve_amplitudes_gsb_constrained,
+    warp_probe_coordinates,
 )
 from .cost import (
     FitStatistic,
@@ -81,8 +88,15 @@ __all__ = [
     "project",
     # constrained & GSB/SE
     "GSBConstraint",
+    "ReferenceSpectrumSpec",
+    "AmplitudeSolveResult",
+    "ResolvedSpectralConstraints",
+    "extract_species_spectrum",
+    "resolve_spectral_constraints",
     "solve_amplitudes_constrained",
+    "solve_amplitudes_general",
     "solve_amplitudes_gsb_constrained",
+    "warp_probe_coordinates",
     "BleachRecoveryResult",
     "compute_absolute_spectra",
     "compute_min_gs_scale",

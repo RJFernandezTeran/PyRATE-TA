@@ -7,7 +7,7 @@ import os
 
 os.environ.setdefault("QT_API", "pyqt6")
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +100,9 @@ class _DatasetRowEntry:
     probe_label: str = ""
     signal_unit: str = "mOD"
     info_override: str | None = None
+    spectral_constraints: list[Any] = field(default_factory=list)
+    share_probe_warp: bool = False
+    apply_warp_to_gs: bool = True
 
 
 class _FitCancelled(Exception):
@@ -268,6 +271,9 @@ class JointFitDialog(QDialog):
         self._syncing_inspector: bool = False
         self.joint_result: Any = None
         self.custom_scheme = scheme
+        self._shared_constraints: list[Any] = []
+        self._shared_share_warp: bool = False
+        self._shared_apply_warp_to_gs: bool = True
         self._last_dir: str | None = getattr(parent, "_last_dir", None)
         self._dark = self._is_dark_theme()
 
@@ -504,6 +510,17 @@ class JointFitDialog(QDialog):
         igrid.addWidget(QLabel("GS Ref:", self.inspector_group), 3, 4)
         igrid.addLayout(gs_box, 3, 5)
 
+        sc_box = QHBoxLayout()
+        sc_box.setSpacing(4)
+        self.ins_constraints_label = QLabel("None", self.inspector_group)
+        self.ins_constraints_label.setStyleSheet("color: #475569; font-size: 11px;")
+        self.InsConstraintsBtn = QPushButton("Constraints...", self.inspector_group)
+        self._btn_style(self.InsConstraintsBtn, "neutral", font_size="10px")
+        sc_box.addWidget(self.ins_constraints_label, stretch=1)
+        sc_box.addWidget(self.InsConstraintsBtn)
+        igrid.addWidget(QLabel("Spectra:", self.inspector_group), 4, 0)
+        igrid.addLayout(sc_box, 4, 1, 1, 5)
+
         ins_lay.addLayout(igrid)
         ds_lay.addWidget(self.inspector_group)
         left_lay.addWidget(ds_group)
@@ -611,10 +628,17 @@ class JointFitDialog(QDialog):
         tau_bar = QHBoxLayout()
         self.AddTauBtn = QPushButton("+ Add", tau_group)
         self.RemoveTauBtn = QPushButton("- Remove", tau_group)
+        self.SpectralConstraintsBtn = QPushButton("Spectral Constraints...", tau_group)
+        self.SpectralConstraintsBtn.setToolTip(
+            "Pin species to known reference spectra, fit probe-axis calibration shifts/warps, "
+            "or apply sign and zero-absorption windows"
+        )
         self._btn_style(self.AddTauBtn, "add")
         self._btn_style(self.RemoveTauBtn, "remove")
+        self._btn_style(self.SpectralConstraintsBtn, "neutral")
         tau_bar.addWidget(self.AddTauBtn)
         tau_bar.addWidget(self.RemoveTauBtn)
+        tau_bar.addWidget(self.SpectralConstraintsBtn)
         tau_bar.addStretch()
         tau_lay.addLayout(tau_bar)
 
@@ -812,6 +836,10 @@ class JointFitDialog(QDialog):
             chk.toggled.connect(lambda *_: self._commit_inspector_to_row())
         self.AttachGSBtn.clicked.connect(lambda: self.attach_gs_reference())
         self.ClearGSBtn.clicked.connect(lambda: self.clear_gs_reference())
+        self.InsConstraintsBtn.clicked.connect(
+            lambda: self.open_spectral_constraints_dialog(dataset_index=self._current_row)
+        )
+        self.SpectralConstraintsBtn.clicked.connect(lambda: self.open_spectral_constraints_dialog())
 
         self._model_group.buttonToggled.connect(lambda _b, c: c and self._on_model_changed())
         self.DefineSchemeBtn.clicked.connect(self.define_scheme_dialog)
@@ -1015,6 +1043,7 @@ class JointFitDialog(QDialog):
 
         self.datasets_table.selectRow(row)
         self._sync_inspector_from_row(row)
+        self._sync_constraints_ui()
         return row
 
     def _entry_grid_summary(self, entry: _DatasetRowEntry) -> str:
@@ -1054,6 +1083,12 @@ class JointFitDialog(QDialog):
         if entry.gs_spectrum is not None:
             gs_name = Path(entry.gs_path).stem if entry.gs_path else "GS"
             status_parts.append(f"GS:{gs_name}")
+        if self._spectra_mode() == "independent" and entry.spectral_constraints:
+            from .spectral_constraints_dialog import count_active_constraints
+
+            n_sc = count_active_constraints(entry.spectral_constraints)
+            if n_sc > 0:
+                status_parts.append(f"SC:{n_sc}")
         if self._spectra_mode() == "shared":
             status_parts.append(f"η={entry.eta_text}{'*' if not entry.fix_eta else ''}")
 
@@ -1119,6 +1154,24 @@ class JointFitDialog(QDialog):
             gs_name = Path(entry.gs_path).name if entry.gs_path else ("attached array" if entry.gs_spectrum is not None else "None")
             self.ins_gs_label.setText(gs_name)
             self.ClearGSBtn.setEnabled(entry.gs_spectrum is not None)
+
+            if hasattr(self, "InsConstraintsBtn"):
+                from .spectral_constraints_dialog import count_active_constraints
+
+                self.InsConstraintsBtn.setEnabled(not is_shared)
+                if is_shared:
+                    self.ins_constraints_label.setText("Configured at model level (shared mode)")
+                    self.InsConstraintsBtn.setToolTip(
+                        "Shared species spectra constraints are configured via Spectral Constraints... below"
+                    )
+                else:
+                    n_row_sc = count_active_constraints(entry.spectral_constraints)
+                    self.ins_constraints_label.setText(
+                        f"{n_row_sc} active constraint(s)" if n_row_sc else "None"
+                    )
+                    self.InsConstraintsBtn.setToolTip(
+                        "Configure per-species reference spectra, warps, sign & zero windows for this dataset"
+                    )
 
             clipped = _is_rising_edge_clipped(entry)
             if clipped:
@@ -1287,6 +1340,7 @@ class JointFitDialog(QDialog):
             if next_row >= 0:
                 self.datasets_table.selectRow(next_row)
             self._sync_inspector_from_row(next_row)
+            self._sync_constraints_ui()
 
     def clear_datasets(self):
         self._entries.clear()
@@ -1295,6 +1349,7 @@ class JointFitDialog(QDialog):
         self.datasets_table.blockSignals(False)
         self._update_split_channels_visibility()
         self._sync_inspector_from_row(-1)
+        self._sync_constraints_ui()
 
     # ------------------------------------------------------------------ #
     #                 Model Family, Scheme & Taus Table                  #
@@ -1324,6 +1379,7 @@ class JointFitDialog(QDialog):
         self._sync_inspector_from_row(self._current_row)
         for r in range(len(self._entries)):
             self._refresh_dataset_row(r)
+        self._sync_constraints_ui()
 
     def _on_model_changed(self):
         is_target = self._model_type() == str(pr.ModelType.TARGET)
@@ -1338,6 +1394,7 @@ class JointFitDialog(QDialog):
                 self.taus_table.setItem(r, COL_TAU_PARAM, _ro_item(f"tau{r + 1}"))
         self.recover_gsb_chk.setEnabled(self._model_type() != str(pr.ModelType.PARALLEL))
         self._update_export_spectra_button()
+        self._sync_constraints_ui()
 
     def _update_export_spectra_button(self):
         mt = (
@@ -1379,6 +1436,7 @@ class JointFitDialog(QDialog):
             self.custom_scheme = dlg.scheme
             self._update_scheme_label()
             self._sync_taus_table_to_scheme(dlg.scheme)
+            self._sync_constraints_ui()
 
     def _sync_taus_table_to_scheme(self, scheme):
         names = [f"tau_{r}" for r in scheme.parameter_names()]
@@ -1454,10 +1512,134 @@ class JointFitDialog(QDialog):
         self.taus_table.setItem(r, COL_TAU_LB, _edit_item(f"{s.table_default_lb:g}"))
         self.taus_table.setItem(r, COL_TAU_UB, _edit_item(f"{s.table_default_ub:g}"))
         self.taus_table.setItem(r, COL_TAU_FIX, _check_item(bool(s.new_rows_fixed)))
+        self._sync_constraints_ui()
 
     def _remove_tau_row(self):
         if self.taus_table.rowCount() > 1:
             self.taus_table.removeRow(self.taus_table.rowCount() - 1)
+            self._sync_constraints_ui()
+
+    def _joint_species_labels(self) -> list[str]:
+        if self._model_type() == str(pr.ModelType.TARGET) and self.custom_scheme is not None:
+            return list(self.custom_scheme.species_labels())
+        n = max(1, int(self.taus_table.rowCount()))
+        if n <= 26:
+            return [chr(ord("A") + i) for i in range(n)]
+        return [f"S{i + 1}" for i in range(n)]
+
+    def _sync_constraints_ui(self) -> None:
+        if not hasattr(self, "SpectralConstraintsBtn"):
+            return
+        from .spectral_constraints_dialog import count_active_constraints, sync_constraint_entries
+
+        n_sp = len(self._joint_species_labels())
+        self._shared_constraints = sync_constraint_entries(self._shared_constraints, n_sp)
+        for entry in self._entries:
+            entry.spectral_constraints = sync_constraint_entries(entry.spectral_constraints, n_sp)
+
+        if self._spectra_mode() == "shared":
+            n_active = count_active_constraints(self._shared_constraints)
+        else:
+            n_active = sum(count_active_constraints(e.spectral_constraints) for e in self._entries)
+
+        self.SpectralConstraintsBtn.setText(
+            f"Spectral Constraints ({n_active})..." if n_active else "Spectral Constraints..."
+        )
+        self._btn_style(self.SpectralConstraintsBtn, "fit" if n_active else "neutral")
+
+    def _entry_probe_and_range(self, entry: _DatasetRowEntry) -> tuple[np.ndarray | None, tuple[float, float] | None]:
+        probe = None
+        if entry.dataset is not None and getattr(entry.dataset, "probe", None) is not None:
+            probe = np.asarray(entry.dataset.probe, dtype=float)
+        prng = None
+        if entry.probe_range_text.strip():
+            try:
+                pr_raw = _parse_range_cell(entry.probe_range_text, "probe_range")
+                if pr_raw is not None and pr_raw[0] is not None and pr_raw[1] is not None:
+                    prng = (float(pr_raw[0]), float(pr_raw[1]))
+            except ValueError:
+                prng = None
+        return probe, prng
+
+    def open_spectral_constraints_dialog(self, *, dataset_index: int | None = None):
+        """Open ``SpectralConstraintsDialog`` for shared or per-dataset joint constraints."""
+        from .spectral_constraints_dialog import DatasetConstraintContext, SpectralConstraintsDialog
+
+        self._commit_inspector_to_row()
+        sp_labels = self._joint_species_labels()
+        self._sync_constraints_ui()
+
+        if self._spectra_mode() == "shared":
+            probe0, prng0 = (
+                self._entry_probe_and_range(self._entries[0]) if self._entries else (None, None)
+            )
+            pu0 = _format_unit_display(self._entries[0].probe_unit) if self._entries else ""
+            dlg = SpectralConstraintsDialog(
+                self,
+                species_labels=sp_labels,
+                probe=probe0,
+                probe_unit=pu0,
+                probe_range=prng0,
+                entries=self._shared_constraints,
+                share_warp=self._shared_share_warp,
+                apply_warp_to_gs=self._shared_apply_warp_to_gs,
+                title="PyRATE-TA - Joint Shared Spectral Constraints",
+            )
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self._shared_constraints = dlg.result_entries()
+                self._shared_share_warp = dlg.result_share_warp()
+                self._shared_apply_warp_to_gs = dlg.result_apply_warp_to_gs()
+                self._sync_constraints_ui()
+                if getattr(dlg, "_last_dir", None):
+                    self._last_dir = dlg._last_dir
+            return dlg
+
+        if not self._entries:
+            QMessageBox.information(
+                self,
+                "No datasets",
+                "Add at least one dataset before configuring per-dataset spectral constraints.",
+            )
+            return None
+
+        contexts: list[DatasetConstraintContext] = []
+        for entry in self._entries:
+            p_arr, prng = self._entry_probe_and_range(entry)
+            contexts.append(
+                DatasetConstraintContext(
+                    label=entry.label,
+                    species_labels=sp_labels,
+                    probe=p_arr,
+                    probe_unit=_format_unit_display(entry.probe_unit),
+                    probe_range=prng,
+                    entries=entry.spectral_constraints,
+                    share_warp=entry.share_probe_warp,
+                    apply_warp_to_gs=entry.apply_warp_to_gs,
+                )
+            )
+        init_idx = (
+            int(dataset_index)
+            if (dataset_index is not None and 0 <= dataset_index < len(contexts))
+            else (self._current_row if 0 <= self._current_row < len(contexts) else 0)
+        )
+        dlg = SpectralConstraintsDialog(
+            self,
+            contexts=contexts,
+            initial_dataset_index=init_idx,
+            title="PyRATE-TA - Per-Dataset Spectral Constraints",
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            for d, ctx in enumerate(dlg.contexts()):
+                if d < len(self._entries):
+                    self._entries[d].spectral_constraints = [e.copy() for e in ctx.entries]
+                    self._entries[d].share_probe_warp = bool(ctx.share_warp)
+                    self._entries[d].apply_warp_to_gs = bool(ctx.apply_warp_to_gs)
+                    self._refresh_dataset_row(d)
+            self._sync_inspector_from_row(self._current_row)
+            self._sync_constraints_ui()
+            if getattr(dlg, "_last_dir", None):
+                self._last_dir = dlg._last_dir
+        return dlg
 
     def _on_use_weights_toggled(self, on: bool):
         self.balance_combo.setEnabled(not bool(on))
@@ -1498,6 +1680,22 @@ class JointFitDialog(QDialog):
             eta_fixed_flags.append(bool(entry.fix_eta))
             art = bool(entry.coherent_artifact and not clipped)
 
+            fs_arg = None
+            zw_arg = None
+            sm_arg = None
+            if self._spectra_mode() == "independent" and entry.spectral_constraints:
+                from .spectral_constraints_dialog import entries_to_engine_kwargs
+
+                sc_kw = entries_to_engine_kwargs(
+                    entry.spectral_constraints,
+                    self._joint_species_labels(),
+                    share_warp=entry.share_probe_warp,
+                    apply_warp_to_gs=entry.apply_warp_to_gs,
+                )
+                fs_arg = sc_kw["fixed_spectra"]
+                zw_arg = sc_kw["zero_windows"]
+                sm_arg = sc_kw["sign_mask"]
+
             specs.append(
                 pr.JointDatasetSpec(
                     data=entry.dataset,
@@ -1514,6 +1712,9 @@ class JointFitDialog(QDialog):
                     weight_scale=w_scale,
                     ground_state=entry.gs_spectrum,
                     em_spectrum=entry.em_spectrum,
+                    fixed_spectra=fs_arg,
+                    zero_windows=zw_arg,
+                    sign_mask=sm_arg,
                 )
             )
         return specs, fit_t0_flags, fit_irf_flags, eta_fixed_flags
@@ -1578,6 +1779,18 @@ class JointFitDialog(QDialog):
                 "equalize_dataset_weights": eq_blocks,
                 "align_probes": align_p,
             }
+            if s_mode == "shared" and self._shared_constraints:
+                from .spectral_constraints_dialog import entries_to_engine_kwargs
+
+                sc_kw = entries_to_engine_kwargs(
+                    self._shared_constraints,
+                    self._joint_species_labels(),
+                    share_warp=self._shared_share_warp,
+                    apply_warp_to_gs=self._shared_apply_warp_to_gs,
+                )
+                for k_sc in ("fixed_spectra", "zero_windows", "sign_mask"):
+                    if sc_kw.get(k_sc) is not None:
+                        common_kw[k_sc] = sc_kw[k_sc]
             if preview:
                 result = pr.preview_global_joint(
                     specs,
@@ -1682,6 +1895,25 @@ class JointFitDialog(QDialog):
             )
 
         self._apply_result_to_ui(loaded)
+
+        from .spectral_constraints_dialog import entries_from_fit_result
+
+        n_sp = int(getattr(loaded, "n_kinetic", len(getattr(loaded, "taus", []))))
+        if s_mode == "shared":
+            sh_e, sh_w, sh_gs = entries_from_fit_result(loaded, n_sp)
+            self._shared_constraints = sh_e
+            self._shared_share_warp = sh_w
+            self._shared_apply_warp_to_gs = sh_gs
+        else:
+            for d, sub in enumerate(loaded.datasets):
+                if d < len(self._entries):
+                    d_e, d_w, d_gs = entries_from_fit_result(sub, n_sp)
+                    self._entries[d].spectral_constraints = d_e
+                    self._entries[d].share_probe_warp = d_w
+                    self._entries[d].apply_warp_to_gs = d_gs
+                    self._refresh_dataset_row(d)
+        self._sync_inspector_from_row(self._current_row)
+        self._sync_constraints_ui()
 
     def _apply_result_to_ui(self, result):
         self.joint_result = result

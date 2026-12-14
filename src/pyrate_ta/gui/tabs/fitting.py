@@ -266,12 +266,55 @@ class FitTabMixin:
             method=self.fit_method(),
         )
 
+        sc_entries = getattr(self, "_spectral_constraints", None)
+        extra_monitor_names: list[str] = []
+        if sc_entries:
+            from ..spectral_constraints_dialog import entries_to_engine_kwargs
+
+            sp_labels = self._current_species_labels() if hasattr(self, "_current_species_labels") else []
+            sc_kw = entries_to_engine_kwargs(
+                sc_entries,
+                sp_labels,
+                share_warp=bool(getattr(self, "_share_probe_warp", False)),
+                apply_warp_to_gs=bool(getattr(self, "_apply_warp_to_gs", True)),
+            )
+            for k_sc in ("fixed_spectra", "zero_windows", "sign_mask"):
+                if sc_kw.get(k_sc) is not None:
+                    kwargs[k_sc] = sc_kw[k_sc]
+            if sc_kw.get("fixed_spectra") and any(
+                getattr(spec, "kind", "difference") == "absorption"
+                for spec in sc_kw["fixed_spectra"].values()
+            ):
+                gs_arr = getattr(self.dataset, "gs_spectrum", None)
+                if gs_arr is not None:
+                    kwargs["ground_state"] = gs_arr
+                    mode_combo = getattr(self, "GSBModeComboBox", None)
+                    spin = getattr(self, "GSBScaleSpinBox", None)
+                    if mode_combo is not None and mode_combo.currentIndex() == 2 and spin is not None:
+                        kwargs["gs_scale"] = float(spin.value())
+            if sc_kw.get("fixed_spectra") and not preview:
+                try:
+                    p_tmp = np.asarray(self.dataset.probe, dtype=float)
+                    if probe_range is not None:
+                        p_lo, p_hi = sorted((float(probe_range[0]), float(probe_range[1])))
+                        p_sub = p_tmp[(p_tmp >= p_lo) & (p_tmp <= p_hi)]
+                        if p_sub.size >= 2:
+                            p_tmp = p_sub
+                    rc = pr.fit.resolve_spectral_constraints(
+                        species_labels=sp_labels,
+                        target_probe=p_tmp,
+                        fixed_spectra=sc_kw["fixed_spectra"],
+                    )
+                    extra_monitor_names = rc.warp_param_names()
+                except Exception:
+                    extra_monitor_names = []
+
         self.statusBar().showMessage(
             ("Previewing: " if preview else "Fitting: ") + self.describe_fit_limits()
         )
         progress = None
         if not preview:
-            self._open_monitor(taus, fit_t0, fit_irf, fixed)
+            self._open_monitor(taus, fit_t0, fit_irf, fixed, extra_names=extra_monitor_names)
             monitor = getattr(self, "_monitor", None)
             if monitor is not None:
                 progress = monitor
@@ -333,7 +376,7 @@ class FitTabMixin:
         if pr.get_settings().autosave_session:
             self.save_fit_session(ask=False)
 
-    def _open_monitor(self, taus, fit_t0: bool, fit_irf: bool, fixed):
+    def _open_monitor(self, taus, fit_t0: bool, fit_irf: bool, fixed, *, extra_names=None):
         """Open the live parameter window, if the settings ask for one.
 
         The names must match the optimiser's vector, which appends ``t0`` and
@@ -351,6 +394,10 @@ class FitTabMixin:
         if fit_irf:
             names.append("IRF")
             flags.append(False)
+        if extra_names:
+            for en in extra_names:
+                names.append(str(en))
+                flags.append(False)
         self._monitor = make_monitor(self, names, fixed=flags)
 
     def _close_monitor(self):
@@ -1398,6 +1445,8 @@ class FitTabMixin:
             # The rate table must match the scheme: one row per rate constant, named.
             self._set_component_count(scheme.n_rates)
             self.RateFitTable.setVerticalHeaderLabels(list(scheme.parameter_names()))
+            if hasattr(self, "_sync_spectral_constraints"):
+                self._sync_spectral_constraints()
             self.statusBar().showMessage(f"Scheme: {scheme.label}", 8000)
             logger.info("Target scheme set: %s", scheme.label)
         except Exception as exc:

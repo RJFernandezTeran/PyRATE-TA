@@ -78,43 +78,79 @@ class FitOutcome:
     jacobian: np.ndarray | None = None
     initial_params: np.ndarray | None = None
     bounds: tuple[np.ndarray, np.ndarray] | None = None
+    solve_result: Any = None
 
     @property
     def converged(self) -> bool:
         return self.report.converged
 
 
-def _resolve_fixed(model, fixed) -> np.ndarray:
-    """Normalise the fixed/free mask to a boolean array of length ``n_params``."""
-    n = model.n_params
+def _resolve_fixed(model, fixed, all_names: list[str] | None = None) -> np.ndarray:
+    """Normalise the fixed/free mask to a boolean array of length ``len(all_names)``."""
+    names = list(model.param_names() if all_names is None else all_names)
+    n = len(names)
     if fixed is None:
         return np.zeros(n, dtype=bool)
     fixed = np.asarray(fixed)
     if fixed.dtype.kind in "US":  # names
-        names = model.param_names()
         unknown = set(np.atleast_1d(fixed).tolist()) - set(names)
         if unknown:
             raise ValueError(f"unknown parameter name(s) to fix: {sorted(unknown)}")
         return np.array([name in set(fixed.tolist()) for name in names], dtype=bool)
     fixed = fixed.astype(bool).ravel()
-    if fixed.size == model.n_lifetimes < n:
-        # A caller that only knows about the lifetimes -- the GUI reads its mask
-        # from the lifetime table -- may pass just those. Time zero and the IRF
-        # width are appended to the vector *only when they are being fitted*, so
-        # the entries that follow are free by construction; padding them is the
-        # correct completion, not a guess.
+    if fixed.size in (model.n_lifetimes, model.n_params) and fixed.size < n:
         pad = np.zeros(n - fixed.size, dtype=bool)
         logger.debug(
-            "fixed mask covers the %d lifetime(s); %s taken as free",
+            "fixed mask covers %d parameter(s); %s taken as free",
             fixed.size,
-            ", ".join(model.param_names()[fixed.size :]),
+            ", ".join(names[fixed.size :]),
         )
         return np.concatenate([fixed, pad])
     if fixed.size != n:
         raise ValueError(
-            f"fixed mask has {fixed.size} entries, expected {n} ({', '.join(model.param_names())})"
+            f"fixed mask has {fixed.size} entries, expected {n} ({', '.join(names)})"
         )
     return fixed
+
+
+def _resolve_bounds(
+    model,
+    t: np.ndarray,
+    bounds: Any,
+    all_names: list[str],
+    warp_bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    lo_def, hi_def = model.default_bounds(t)
+    if warp_bounds is not None and warp_bounds[0].size > 0:
+        lo_def = np.concatenate([lo_def, warp_bounds[0]])
+        hi_def = np.concatenate([hi_def, warp_bounds[1]])
+    if bounds is None:
+        return lo_def, hi_def
+    if isinstance(bounds, dict):
+        lo = lo_def.copy()
+        hi = hi_def.copy()
+        name_to_idx = {name: i for i, name in enumerate(all_names)}
+        for k, pair in bounds.items():
+            if k not in name_to_idx:
+                raise ValueError(f"Unknown parameter {k!r} in bounds; available: {all_names}")
+            idx = name_to_idx[k]
+            lo[idx], hi[idx] = float(pair[0]), float(pair[1])
+        return lo, hi
+    b0 = np.atleast_1d(np.asarray(bounds[0], dtype=float)).ravel()
+    b1 = np.atleast_1d(np.asarray(bounds[1], dtype=float)).ravel()
+    if b0.size != b1.size:
+        raise ValueError(f"bounds lower ({b0.size}) and upper ({b1.size}) lengths differ")
+    if b0.size == len(all_names):
+        return b0.copy(), b1.copy()
+    if b0.size in (model.n_lifetimes, model.n_params) and b0.size < len(all_names):
+        lo = lo_def.copy()
+        hi = hi_def.copy()
+        lo[: b0.size] = b0
+        hi[: b0.size] = b1
+        return lo, hi
+    raise ValueError(
+        f"bounds vector length {b0.size} does not match {len(all_names)} ({all_names})"
+    )
 
 
 def _bounds_hit(params, lo, hi, fixed, names, rtol: float = 1e-6) -> list[str]:
@@ -150,6 +186,10 @@ def run_fit(
     xtol: float | None = None,
     sign_mask=None,
     gsb_constraint=None,
+    spectral_constraints=None,
+    gs_spectrum=None,
+    gs_scale=None,
+    gs_stoichiometry=None,
     callback: Callable[[int, np.ndarray, float], None] | None = None,
     **model_kwargs: Any,
 ) -> FitOutcome:
@@ -210,21 +250,30 @@ def run_fit(
         D, sigma, use_weights=use_weights, source=noise_source if use_weights else None
     )
 
-    names = model.param_names()
-    fixed_mask = _resolve_fixed(model, fixed)
-    p_full = np.asarray(model.initial_guess(t) if p0 is None else p0, dtype=float).ravel()
-    if p_full.size != len(names):
-        raise ValueError(f"p0 has {p_full.size} entries, expected {len(names)}")
+    base_names = model.param_names()
+    n_base = len(base_names)
+    warp_names = spectral_constraints.warp_param_names() if spectral_constraints is not None else []
+    n_warp = len(warp_names)
+    names = base_names + warp_names
+
+    fixed_mask = _resolve_fixed(model, fixed, names)
+    p_base = np.asarray(model.initial_guess(t) if p0 is None else p0, dtype=float).ravel()
+    if n_warp > 0:
+        if p_base.size == n_base:
+            p_full = np.concatenate([p_base, spectral_constraints.warp_p0()])
+        elif p_base.size == len(names):
+            p_full = p_base.copy()
+        else:
+            raise ValueError(f"p0 has {p_base.size} entries, expected {n_base} or {len(names)}")
+        warp_b = spectral_constraints.warp_bounds()
+    else:
+        if p_base.size != len(names):
+            raise ValueError(f"p0 has {p_base.size} entries, expected {len(names)}")
+        p_full = p_base.copy()
+        warp_b = None
     p_initial = p_full.copy()
 
-    lo, hi = (
-        model.default_bounds(t)
-        if bounds is None
-        else (
-            np.asarray(bounds[0], dtype=float),
-            np.asarray(bounds[1], dtype=float),
-        )
-    )
+    lo, hi = _resolve_bounds(model, t, bounds, names, warp_bounds=warp_b)
     # ``inf`` is a legitimate lifetime (the non-decaying component) and is not
     # a bound violation, so it is exempt from this check.
     finite_p = np.isfinite(p_full)
@@ -254,7 +303,39 @@ def run_fit(
             "or pass bounds=(-inf, inf) explicitly."
         )
 
-    def _project_amplitudes(C_mat):
+    use_general_solver = (
+        spectral_constraints is not None and spectral_constraints.has_constraints
+    )
+
+    def _project_amplitudes(
+        C_mat,
+        warp_vec=None,
+        *,
+        compute_cov: bool = False,
+        dof: int | None = None,
+        warn_rank_deficient: bool = True,
+    ):
+        if use_general_solver:
+            from .spectral_constraints import solve_amplitudes_general
+
+            ref_vecs, gs_warped = spectral_constraints.evaluate_references(warp_vec)
+            gs_eff = gs_warped if gs_warped is not None else gs_spectrum
+            return solve_amplitudes_general(
+                C_mat,
+                D,
+                weights.w,
+                constraints=spectral_constraints,
+                ref_vectors=ref_vecs,
+                sign_mask=sign_mask,
+                gsb_constraint=gsb_constraint,
+                gs_spectrum=gs_eff,
+                gs_scale=gs_scale,
+                gs_stoichiometry=gs_stoichiometry,
+                n_kinetic=int(model.n_components),
+                compute_cov=compute_cov,
+                dof=dof,
+                warn_rank_deficient=warn_rank_deficient,
+            )
         if gsb_constraint is not None:
             from .constrained import solve_amplitudes_gsb_constrained
 
@@ -272,7 +353,7 @@ def run_fit(
                 mask_arr = np.concatenate([mask_arr, pad])
             S_mat = solve_amplitudes_constrained(C_mat, D, weights.w, sign_mask=mask_arr)
             return S_mat, D - C_mat @ S_mat.T
-        return varpro.project(C_mat, D, weights.w)
+        return varpro.project(C_mat, D, weights.w, warn_rank_deficient=warn_rank_deficient)
 
     n_eval = 0
 
@@ -280,8 +361,10 @@ def run_fit(
         nonlocal n_eval
         p = p_full.copy()
         p[free] = p_free
-        C = model.concentrations(t, p, check_degenerate=False)
-        S, R = _project_amplitudes(C)
+        C = model.concentrations(t, p[:n_base], check_degenerate=False)
+        warp_vec = p[n_base:] if n_warp > 0 else None
+        out = _project_amplitudes(C, warp_vec, warn_rank_deficient=False)
+        R = out.R if use_general_solver else out[1]
         vec = residual_vector(R, weights)
         n_eval += 1
         if callback is not None:
@@ -295,13 +378,26 @@ def run_fit(
     sol = least_squares(residuals, p_full[free], **kwargs)
 
     p_full[free] = sol.x
-    C = model.concentrations(t, p_full)
-    S, R = _project_amplitudes(C)
+    C = model.concentrations(t, p_full[:n_base])
+    warp_final = p_full[n_base:] if n_warp > 0 else None
+    n_nl_free = int(np.count_nonzero(free))
+    if use_general_solver:
+        solve_res = _project_amplitudes(C, warp_final, compute_cov=False)
+        n_amps_final = int(solve_res.n_amplitudes)
+        dof_final = max(int(weights.n_points) - n_nl_free - n_amps_final, 1)
+        solve_res = _project_amplitudes(
+            C, warp_final, compute_cov=True, dof=dof_final, warn_rank_deficient=True
+        )
+        S, R = solve_res.S, solve_res.R
+    else:
+        solve_res = None
+        S, R = _project_amplitudes(C)
+        n_amps_final = int(S.size)
     stat = fit_statistic(
         R,
         weights,
-        n_nonlinear=int(np.count_nonzero(free)),
-        n_amplitudes=int(S.size),
+        n_nonlinear=n_nl_free,
+        n_amplitudes=n_amps_final,
     )
 
     converged = bool(sol.success) and sol.status > 0
@@ -348,4 +444,5 @@ def run_fit(
         jacobian=np.asarray(sol.jac) if getattr(sol, "jac", None) is not None else None,
         initial_params=p_initial,
         bounds=(lo, hi),
+        solve_result=solve_res,
     )

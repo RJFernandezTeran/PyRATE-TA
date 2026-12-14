@@ -480,6 +480,94 @@ def _write_delimited_table(
 # --------------------------------------------------------------------------- #
 #                       Companion .txt fit report                             #
 # --------------------------------------------------------------------------- #
+def _constraints_report_lines(
+    fit: Any,
+    *,
+    probe_unit: str = "",
+    header_title: str = "Spectral Constraints & Fixed Reference Spectra",
+) -> list[str]:
+    """Format detailed report lines for pinned references, warps, sign masks & zero windows."""
+    fs_info = _fit_attr(fit, "fixed_spectra_info", None)
+    zw = _fit_attr(fit, "zero_windows", None)
+    sm = _fit_attr(fit, "sign_mask", None)
+    has_sm = sm is not None and bool(np.any(np.atleast_1d(np.asarray(sm, dtype=int)) != 0))
+    if not fs_info and not zw and not has_sm:
+        return []
+
+    p_sfx = f" {probe_unit}" if probe_unit else ""
+    lines: list[str] = [header_title, _RULE_LIGHT]
+    sp_names = _species_names(fit)
+
+    if isinstance(fs_info, dict) and fs_info:
+        for k_raw in sorted(fs_info.keys(), key=lambda x: int(x)):
+            entry = fs_info[k_raw]
+            sp_lbl = entry.get("species_label") or (
+                sp_names[int(k_raw)] if int(k_raw) < len(sp_names) else f"S{int(k_raw) + 1}"
+            )
+            ref_lbl = entry.get("label") or "(array)"
+            src_p = entry.get("source_path")
+            src_txt = f" [source: {src_p}]" if src_p else ""
+            sc_mode = entry.get("scale_mode", "free")
+            sc_val = float(entry.get("scale", 1.0))
+            sc_err = entry.get("scale_err")
+            kind_str = entry.get("kind", "difference")
+            if sc_mode == "fixed":
+                sc_desc = f"fixed scale = {sc_val:.5g}"
+            elif sc_err is not None and np.isfinite(sc_err):
+                sc_desc = f"shape-only ({sc_mode}), gamma = {sc_val:.5g} +/- {float(sc_err):.3g}"
+            else:
+                sc_desc = f"shape-only ({sc_mode}), gamma = {sc_val:.5g}"
+            lines.append(f"  Species {sp_lbl:<6} : {ref_lbl}{src_txt} ({kind_str}; {sc_desc})")
+
+            wmode = entry.get("warp_mode", "constant")
+            fit_sh = entry.get("fit_shift", False)
+            coeffs = entry.get("shift_coeffs") or [0.0]
+            errs = entry.get("shift_errs") or [None] * len(coeffs)
+            summary = entry.get("shift_summary") or {}
+            if fit_sh or any(abs(float(c)) > 0.0 for c in coeffs) or wmode != "constant":
+                coeff_bits = []
+                for idx, (c_val, e_val) in enumerate(zip(coeffs, errs, strict=False)):
+                    c_name = "shift" if len(coeffs) == 1 else f"c{idx}"
+                    if e_val is not None and np.isfinite(e_val):
+                        coeff_bits.append(f"{c_name}={float(c_val):+.5g} +/- {float(e_val):.3g}{p_sfx}")
+                    else:
+                        coeff_bits.append(f"{c_name}={float(c_val):+.5g}{p_sfx}")
+                fit_tag = (
+                    "fitted (shared)"
+                    if fit_sh == "shared"
+                    else ("fitted" if fit_sh else "fixed")
+                )
+                lines.append(f"    Probe warp   : mode={wmode} ({fit_tag}): " + ", ".join(coeff_bits))
+                if summary:
+                    lines.append(
+                        "    Effective    : "
+                        f"min={float(summary.get('min', 0.0)):+.4g}{p_sfx}, "
+                        f"center={float(summary.get('center', 0.0)):+.4g}{p_sfx}, "
+                        f"max={float(summary.get('max', 0.0)):+.4g}{p_sfx}"
+                    )
+
+    if isinstance(zw, dict) and zw:
+        for k_raw in sorted(zw.keys(), key=lambda x: int(x)):
+            k_i = int(k_raw)
+            sp_lbl = sp_names[k_i] if k_i < len(sp_names) else f"S{k_i + 1}"
+            wins = ", ".join(f"[{float(a):.5g}, {float(b):.5g}]{p_sfx}" for a, b in zw[k_raw])
+            lines.append(f"  Zero window {sp_lbl:<3}: {wins}")
+
+    if has_sm:
+        sm_arr = np.atleast_1d(np.asarray(sm, dtype=int)).ravel()
+        bits = []
+        for idx, v in enumerate(sm_arr):
+            if v == 0:
+                continue
+            sp_lbl = sp_names[idx] if idx < len(sp_names) else f"S{idx + 1}"
+            bits.append(f"{sp_lbl} {'>= 0' if v > 0 else '<= 0'}")
+        if bits:
+            lines.append(f"  Sign mask      : {', '.join(bits)}")
+
+    lines.append("")
+    return lines
+
+
 def _format_joint_fit_report(
     fit: Any,
     *,
@@ -614,6 +702,22 @@ def _format_joint_fit_report(
         if eigs is not None:
             lines.append("  Eigenvalues    : [" + ", ".join(f"{float(v):.5g}" for v in np.atleast_1d(eigs)) + "]")
         lines.append("")
+
+    if spectra_mode == "shared":
+        _, _, pu_sh, _ = _resolve_units(fit, dataset[0] if isinstance(dataset, (list, tuple)) and dataset else dataset)
+        lines.extend(_constraints_report_lines(fit, probe_unit=pu_sh))
+    else:
+        for d, sub in enumerate(sub_fits):
+            lbl = labels[d] if d < len(labels) else f"dataset_{d + 1}"
+            ds_d = dataset[d] if isinstance(dataset, (list, tuple)) and d < len(dataset) else None
+            _, _, pu_d, _ = _resolve_units(sub, ds_d)
+            lines.extend(
+                _constraints_report_lines(
+                    sub,
+                    probe_unit=pu_d,
+                    header_title=f"Spectral Constraints [{lbl}]",
+                )
+            )
 
     lines.append("References")
     lines.append(_RULE_LIGHT)
@@ -1018,6 +1122,9 @@ def format_fit_report(
             lines.append(f"  Min GSB a_min  : {float(a_min):.4g}")
         lines.append("")
 
+    # --- Spectral Constraints & Fixed Reference Spectra -------------------- #
+    lines.extend(_constraints_report_lines(fit, probe_unit=probe_u))
+
     # --- Citations --------------------------------------------------------- #
     cite_keys = ["pyrate_ta", "chameleon2022", "vanstokkum2004"]
     if model_type in ("Sequential", "Target"):
@@ -1148,10 +1255,23 @@ def _build_spectra_table_columns(
                 )
             )
 
+    fs_info = _fit_attr(fit_obj, "fixed_spectra_info", None) or {}
+    fs_norm = {int(k): v for k, v in fs_info.items()} if isinstance(fs_info, dict) else {}
+
     for i in range(n_kin):
         sp = species[i] if i < len(species) else f"S{i + 1}"
         tag = tau_tags[i]
-        headers.append(f"{kind}_{sp} ({tag})" if tag else f"{kind}_{sp}")
+        pin = fs_norm.get(i)
+        if pin is not None:
+            sc_mode = pin.get("scale_mode", "free")
+            if sc_mode == "fixed":
+                pin_tag = "fixed spectrum"
+            else:
+                pin_tag = f"shape-only scale={float(pin.get('scale', 1.0)):.4g}"
+            full_tag = f"{tag}; {pin_tag}" if tag else pin_tag
+            headers.append(f"{kind}_{sp} ({_clean_csv_text(full_tag)})")
+        else:
+            headers.append(f"{kind}_{sp} ({tag})" if tag else f"{kind}_{sp}")
         cols.append(S_mat[:, i])
 
     S_abs_kin, resolved_bleach = _resolve_gsb_recovery(

@@ -298,6 +298,126 @@ def _reference_loading_lines(
     return lines, False
 
 
+def _format_ref_spec_expr(
+    entry: dict[str, Any],
+    ref_var_expr: str,
+) -> str:
+    """Format a compact ``pr.ReferenceSpectrumSpec(...)`` constructor expression."""
+    kw: list[str] = []
+    sc_mode = entry.get("scale_mode", "free")
+    if sc_mode == "fixed":
+        kw.append(f"scale={_fmt_py(float(entry.get('scale', 1.0)))}")
+    elif sc_mode == "non_negative":
+        kw.append("scale='non_negative'")
+
+    kind_v = entry.get("kind", "difference")
+    if kind_v != "difference":
+        kw.append(f"kind={_fmt_py(str(kind_v))}")
+
+    wmode = entry.get("warp_mode", "constant")
+    if wmode != "constant":
+        kw.append(f"warp_mode={_fmt_py(str(wmode))}")
+
+    fit_sh = entry.get("fit_shift", False)
+    if fit_sh:
+        kw.append(f"fit_shift={_fmt_py(fit_sh)}")
+
+    coeffs = entry.get("shift_init") if fit_sh else entry.get("shift_coeffs")
+    if coeffs is None:
+        coeffs = entry.get("shift_coeffs") or [0.0]
+    coeffs_f = [float(v) for v in coeffs]
+    if any(abs(v) > 0.0 for v in coeffs_f):
+        sh_val: Any = coeffs_f[0] if len(coeffs_f) == 1 else coeffs_f
+        kw.append(f"shift={_fmt_py(sh_val)}")
+
+    if not entry.get("apply_shared_warp_to_gs", True):
+        kw.append("apply_shared_warp_to_gs=False")
+
+    lbl = entry.get("label")
+    if lbl:
+        kw.append(f"label={_fmt_py(str(lbl))}")
+    src_p = entry.get("source_path")
+    if src_p:
+        kw.append(f"source_path={_fmt_py(str(src_p))}")
+
+    if not kw:
+        return f"pr.ReferenceSpectrumSpec({ref_var_expr})"
+    return f"pr.ReferenceSpectrumSpec({ref_var_expr}, {', '.join(kw)})"
+
+
+def _spectral_constraints_lines(
+    result: Any,
+    *,
+    prefix: str = "",
+    extra_imports: list[str],
+) -> tuple[list[str], str | None, str | None, str | None]:
+    """Emit Python setup lines for ``fixed_spectra``, ``zero_windows``, and ``sign_mask``."""
+    fs_info = _attr(result, "fixed_spectra_info", None)
+    ref_curves = _attr(result, "reference_spectra", None) or {}
+    zw = _attr(result, "zero_windows", None)
+    sm = _attr(result, "sign_mask", None)
+    has_sm = sm is not None and bool(np.any(np.atleast_1d(np.asarray(sm, dtype=int)) != 0))
+
+    if not fs_info and not zw and not has_sm:
+        return [], None, None, None
+
+    lines: list[str] = []
+    fs_var: str | None = None
+    zw_var: str | None = None
+    sm_var: str | None = None
+
+    if isinstance(fs_info, dict) and fs_info:
+        load_imp = "from pyrate_ta.io.reference import load_reference_spectrum"
+        fs_var = f"fixed_spectra{prefix}"
+        spec_entries: list[str] = []
+        for k_raw in sorted(fs_info.keys(), key=lambda x: int(x)):
+            k_i = int(k_raw)
+            entry = fs_info[k_raw]
+            src_p = entry.get("source_path")
+            rx_ry = ref_curves.get(k_i) if isinstance(ref_curves, dict) else None
+            if rx_ry is None and isinstance(ref_curves, dict):
+                rx_ry = ref_curves.get(str(k_i))
+
+            var_x = f"x_ref{prefix}_{k_i}"
+            var_y = f"y_ref{prefix}_{k_i}"
+            if src_p:
+                if load_imp not in extra_imports:
+                    extra_imports.append(load_imp)
+                lines.append(f"{var_x}, {var_y} = load_reference_spectrum({_fmt_py(str(src_p))})")
+                ref_expr = f"({var_x}, {var_y})"
+            elif rx_ry is not None:
+                rx_arr = np.asarray(rx_ry[0], dtype=float).ravel()
+                ry_arr = np.asarray(rx_ry[1], dtype=float).ravel()
+                lines.append(f"{var_x} = {_fmt_array_literal(rx_arr)}")
+                lines.append(f"{var_y} = {_fmt_array_literal(ry_arr)}")
+                ref_expr = f"({var_x}, {var_y})"
+            else:
+                lines.append(f"# NOTE: Reference spectrum for species {k_i} unavailable; replace path below.")
+                if load_imp not in extra_imports:
+                    extra_imports.append(load_imp)
+                lines.append(f"{var_x}, {var_y} = load_reference_spectrum('path/to/reference_{k_i}.csv')")
+                ref_expr = f"({var_x}, {var_y})"
+
+            spec_expr = _format_ref_spec_expr(entry, ref_expr)
+            spec_entries.append(f"    {k_i}: {spec_expr},")
+
+        lines.append(f"{fs_var} = {{")
+        lines.extend(spec_entries)
+        lines.append("}")
+
+    if isinstance(zw, dict) and zw:
+        zw_var = f"zero_windows{prefix}"
+        zw_norm = {int(k): [tuple(float(v) for v in pair) for pair in wins] for k, wins in zw.items()}
+        lines.append(f"{zw_var} = {_fmt_py(zw_norm)}")
+
+    if has_sm:
+        sm_var = f"sign_mask{prefix}"
+        sm_list = [int(v) for v in np.atleast_1d(np.asarray(sm, dtype=int)).ravel().tolist()]
+        lines.append(f"{sm_var} = {_fmt_py(sm_list)}")
+
+    return lines, fs_var, zw_var, sm_var
+
+
 def _discrete_fit_block(
     result: Any,
     dataset: Any,
@@ -327,13 +447,10 @@ def _discrete_fit_block(
 
     fit_t0 = any(p.lower() == "t0" for p in param_names)
     fit_irf = any("irf" in p.lower() or "fwhm" in p.lower() for p in param_names)
-    n_tau_params = (
-        len(param_names) - int(fit_t0) - int(fit_irf)
-        if param_names
-        else int(taus.size)
+    n_tau_params = int(taus.size) if taus.size > 0 else max(
+        len(param_names) - int(fit_t0) - int(fit_irf), 0
     )
-    if n_tau_params <= 0:
-        n_tau_params = int(taus.size)
+    n_base_params = n_tau_params + int(fit_t0) + int(fit_irf)
 
     if initial_params is not None:
         init_arr = np.asarray(initial_params, dtype=float).ravel()
@@ -497,26 +614,37 @@ def _discrete_fit_block(
         fit_kwargs.append(("t_min", _fmt_py(float(t_min))))
 
     if not is_preview:
-        # Parameter fixed mask (pass names when matching param_names or boolean list)
-        n_free_expected = len(param_names) if param_names else int(orig_fixed_taus.size)
+        # Parameter fixed mask (pass lifetime names or boolean mask)
         fixed_list = [bool(x) for x in orig_fixed_taus.tolist()]
-        while len(fixed_list) < n_free_expected:
-            fixed_list.append(False)
         if any(fixed_list):
-            if param_names and len(param_names) == len(fixed_list):
-                fixed_names = [p for p, f in zip(param_names, fixed_list, strict=True) if f]
+            if param_names and len(param_names) >= len(fixed_list):
+                fixed_names = [p for p, f in zip(param_names[: len(fixed_list)], fixed_list, strict=True) if f]
                 fit_kwargs.append(("fixed", _fmt_py(fixed_names)))
             else:
-                fit_kwargs.append(("fixed", _fmt_py(fixed_list[:orig_fixed_taus.size])))
+                fit_kwargs.append(("fixed", _fmt_py(fixed_list)))
 
         if bounds is not None and len(bounds) == 2:
-            lo_b = [float(x) for x in np.asarray(bounds[0], dtype=float).ravel().tolist()]
-            hi_b = [float(x) for x in np.asarray(bounds[1], dtype=float).ravel().tolist()]
+            lo_b = [float(x) for x in np.asarray(bounds[0], dtype=float).ravel().tolist()[:n_base_params]]
+            hi_b = [float(x) for x in np.asarray(bounds[1], dtype=float).ravel().tolist()[:n_base_params]]
             if lo_b and len(lo_b) == len(hi_b):
                 fit_kwargs.append(("bounds", f"({_fmt_py(lo_b)}, {_fmt_py(hi_b)})"))
 
         if method and method != "trf":
             fit_kwargs.append(("method", _fmt_py(str(method))))
+
+    sc_lines, fs_var, zw_var, sm_var = _spectral_constraints_lines(
+        result, extra_imports=extra_imports
+    )
+    if sc_lines:
+        lines.append("# Fixed reference spectra & spectral constraints")
+        lines.extend(sc_lines)
+        lines.append("")
+    if fs_var:
+        fit_kwargs.append(("fixed_spectra", fs_var))
+    if zw_var:
+        fit_kwargs.append(("zero_windows", zw_var))
+    if sm_var:
+        fit_kwargs.append(("sign_mask", sm_var))
 
     if constrain_esa_positive and gs_var_for_fit and not is_preview:
         gs_scale_val = _attr(result, "gs_scale", "auto")
@@ -819,6 +947,7 @@ def _joint_fit_block(
     include_exports: bool,
     export_dir: str | Path | None,
     preview: bool | None,
+    extra_imports: list[str] | None = None,
 ) -> list[str]:
     lines: list[str] = []
     subs = list(result.datasets)
@@ -839,7 +968,7 @@ def _joint_fit_block(
     scheme_key = _attr(result, "scheme_key", None)
     is_target = model_type.lower().startswith("target") or bool(scheme_text or scheme_key)
 
-    n_lt = sum(
+    n_lt = int(taus.size) if taus.size > 0 else sum(
         1
         for p in param_names
         if p != "t0"
@@ -848,8 +977,18 @@ def _joint_fit_block(
         and not p.startswith("irf_fwhm_")
         and not p.startswith("eta_")
     )
-    if n_lt <= 0:
-        n_lt = int(taus.size)
+    n_base_joint = sum(
+        1
+        for p in param_names
+        if p.startswith("tau")
+        or p == "t0"
+        or p == "irf_fwhm"
+        or p.startswith("t0_")
+        or p.startswith("irf_fwhm_")
+        or p.startswith("eta_")
+    )
+    if n_base_joint <= 0:
+        n_base_joint = n_lt
 
     init_arr = np.asarray(initial_params, dtype=float).ravel() if initial_params is not None else np.array([], dtype=float)
     init_taus = init_arr[:n_lt] if init_arr.size >= n_lt and n_lt > 0 else taus
@@ -983,8 +1122,8 @@ def _joint_fit_block(
             lt_names = [param_names[i] for i, fx in enumerate(lt_fixed) if fx and i < len(param_names)]
             kw.append(("fixed", _fmt_py(lt_names)))
         if bounds is not None and len(bounds) == 2:
-            lo_b = [float(x) for x in np.asarray(bounds[0], dtype=float).ravel().tolist()]
-            hi_b = [float(x) for x in np.asarray(bounds[1], dtype=float).ravel().tolist()]
+            lo_b = [float(x) for x in np.asarray(bounds[0], dtype=float).ravel().tolist()[:n_base_joint]]
+            hi_b = [float(x) for x in np.asarray(bounds[1], dtype=float).ravel().tolist()[:n_base_joint]]
             if lo_b and len(lo_b) == len(hi_b):
                 kw.append(("bounds", f"({_fmt_py(lo_b)}, {_fmt_py(hi_b)})"))
         report_obj = _attr(result, "report", None)
@@ -992,13 +1131,69 @@ def _joint_fit_block(
         if method and method != "trf":
             kw.append(("method", _fmt_py(str(method))))
 
+    imp_sink = extra_imports if extra_imports is not None else []
+    fit_datasets_arg = datasets_expr
+    if spectra_mode == "shared":
+        sc_lines, fs_var, zw_var, sm_var = _spectral_constraints_lines(
+            result, extra_imports=imp_sink
+        )
+        if sc_lines:
+            lines.append("# Fixed reference spectra & spectral constraints")
+            lines.extend(sc_lines)
+            lines.append("")
+        if fs_var:
+            kw.append(("fixed_spectra", fs_var))
+        if zw_var:
+            kw.append(("zero_windows", zw_var))
+        if sm_var:
+            kw.append(("sign_mask", sm_var))
+    else:
+        per_ds_sc = [
+            _spectral_constraints_lines(sub, prefix=f"_ds{d + 1}", extra_imports=imp_sink)
+            for d, sub in enumerate(subs)
+        ]
+        if any(sc_l for sc_l, *_ in per_ds_sc):
+            lines.append("# Per-dataset fixed reference spectra & spectral constraints")
+            for sc_l, *_ in per_ds_sc:
+                lines.extend(sc_l)
+            spec_items: list[str] = []
+            det_list = list(settings.get("detectors") or [])
+            for d in range(m_ds):
+                if expanded_single:
+                    ds_v = "ds"
+                elif m_ds > 1:
+                    ds_v = f"ds_{d + 1}"
+                elif datasets_expr == "ds":
+                    ds_v = "ds"
+                else:
+                    ds_v = f"{datasets_expr}[{d}]"
+                _, fs_v, zw_v, sm_v = per_ds_sc[d]
+                sp_kw: list[str] = []
+                if expanded_single and d < len(det_list):
+                    sp_kw.append(f"detector={_fmt_py(int(det_list[d]))}")
+                if fs_v:
+                    sp_kw.append(f"fixed_spectra={fs_v}")
+                if zw_v:
+                    sp_kw.append(f"zero_windows={zw_v}")
+                if sm_v:
+                    sp_kw.append(f"sign_mask={sm_v}")
+                if sp_kw:
+                    spec_items.append(f"    pr.JointDatasetSpec({ds_v}, {', '.join(sp_kw)}),")
+                else:
+                    spec_items.append(f"    pr.JointDatasetSpec({ds_v}),")
+            lines.append("joint_specs = [")
+            lines.extend(spec_items)
+            lines.append("]")
+            lines.append("")
+            fit_datasets_arg = "joint_specs"
+
     fn_name = (
         "pr.preview_global_joint"
         if is_preview
         else ("pr.fit_target_joint" if is_target else "pr.fit_global_joint")
     )
     lines.append("# Run joint multi-dataset kinetic analysis")
-    lines.extend(_fmt_call("result = ", fn_name, [datasets_expr], kw))
+    lines.extend(_fmt_call("result = ", fn_name, [fit_datasets_arg], kw))
     lines.append("print(result.summary())")
     lines.append("")
 
@@ -1107,6 +1302,7 @@ def to_python_script(
             include_exports=include_exports,
             export_dir=export_dir,
             preview=preview,
+            extra_imports=extra_imports,
         )
     else:
         extra_imports, pm_settings_lines, ds_lines = _dataset_block(
